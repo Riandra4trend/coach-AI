@@ -108,9 +108,13 @@ cd services/api
 go run ./cmd/seed -email you@example.com -name "Your Name"
 ```
 
-Creates an academy, three teams, squads, equipment, a facility, observations, a recorded match and
-one training plan. Every record is labelled as sample data, and the command refuses to run when
-`APP_ENV=production`.
+Creates an academy with three teams, squads, equipment, a facility and coach observations, plus
+enough history for every screen: five recorded matches per team with player sheets and an upcoming
+fixture, five weeks of completed training with feedback, RPE and per-player attendance, the coming
+week on the calendar, an approved session to schedule, a completed curriculum (U14) and a draft one
+to approve and schedule (U12). Each run adds a new sample academy to the account, so switch to it in
+the organization picker. Every record is labelled as sample data, and the command refuses to run
+when `APP_ENV=production`.
 
 ## Configuration
 

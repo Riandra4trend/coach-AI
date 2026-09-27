@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	_ "time/tzdata" // Asia/Jakarta also where the system has no zone database
 
 	"github.com/jackc/pgx/v5"
 
@@ -40,6 +41,9 @@ type teamSeed struct {
 	players  int
 	days     []string
 	duration int
+	// startMinutes is the training start after midnight; the teams share the main pitch one after another.
+	startMinutes int
+	matchMinutes int
 }
 
 func run(email, name string) error {
@@ -70,11 +74,17 @@ func run(email, name string) error {
 
 	orgID := store.NewID()
 	teams := []teamSeed{
-		{"U10 Garuda", "U10", 12, []string{"TUESDAY", "THURSDAY"}, 60},
-		{"U12 Garuda", "U12", 14, []string{"TUESDAY", "THURSDAY"}, 75},
-		{"U14 Garuda", "U14", 16, []string{"MONDAY", "WEDNESDAY", "FRIDAY"}, 90},
+		{"U10 Garuda", "U10", 12, []string{"TUESDAY", "THURSDAY"}, 60, 16 * 60, 50},
+		{"U12 Garuda", "U12", 14, []string{"TUESDAY", "THURSDAY"}, 75, 17*60 + 15, 60},
+		{"U14 Garuda", "U14", 16, []string{"MONDAY", "WEDNESDAY", "FRIDAY"}, 90, 18*60 + 45, 70},
 	}
-	var firstTeam string
+	loc, err := time.LoadLocation("Asia/Jakarta")
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	var firstTeam, facilityID string
+	seeded := make([]seededTeam, 0, len(teams))
 	err = db.WithIdentity(ctx, orgID, userID, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `INSERT INTO organizations(id,name,timezone) VALUES($1,$2,$3)`,
 			orgID, "Garuda Football Academy (sample data)", "Asia/Jakarta"); err != nil {
@@ -88,7 +98,7 @@ func run(email, name string) error {
 			academyID, orgID, "Garuda Academy (sample)", "Bandung, Indonesia"); err != nil {
 			return err
 		}
-		facilityID := store.NewID()
+		facilityID = store.NewID()
 		if _, err := tx.Exec(ctx, `INSERT INTO facilities(id,organization_id,name,location,capacity) VALUES($1,$2,$3,$4,$5)`,
 			facilityID, orgID, "Main pitch (sample)", "Bandung", 2); err != nil {
 			return err
@@ -108,6 +118,7 @@ func run(email, name string) error {
 			if index == 0 {
 				firstTeam = teamID
 			}
+			current := seededTeam{id: teamID, seed: team}
 			if _, err := tx.Exec(ctx, `INSERT INTO teams(id,organization_id,academy_id,name,age_group,level,season,formation,
 			 philosophy,training_days,duration_minutes) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
 				teamID, orgID, academyID, team.name, team.ageGroup, "Academy", "2026/2027", "1-4-3-3",
@@ -124,12 +135,14 @@ func run(email, name string) error {
 				if number == team.players {
 					status = "INJURED"
 				}
+				playerID := store.NewID()
 				if _, err := tx.Exec(ctx, `INSERT INTO players(id,organization_id,team_id,first_name,last_name,position,
 				 dominant_foot,shirt_number,status,notes) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-					store.NewID(), orgID, teamID, "Sample Player", fmt.Sprintf("%s-%02d", team.ageGroup, number),
+					playerID, orgID, teamID, "Sample Player", fmt.Sprintf("%s-%02d", team.ageGroup, number),
 					positions[number%len(positions)], "RIGHT", number, status, "Sample record for demonstration."); err != nil {
 					return err
 				}
+				current.players = append(current.players, seededPlayer{id: playerID, position: positions[number%len(positions)], status: status})
 			}
 			if _, err := tx.Exec(ctx, `INSERT INTO coach_observations(id,organization_id,team_id,category,observation,severity,tags,created_by)
 			 VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, store.NewID(), orgID, teamID, "TACTICAL",
@@ -137,7 +150,7 @@ func run(email, name string) error {
 				"HIGH", []string{"receiving", "scanning", "build_up"}, userID); err != nil {
 				return err
 			}
-			// Five results a week apart give the match and analytics screens a trend to show.
+			// Five Saturday results a week apart give the match and analytics screens a trend to show.
 			samples := []struct {
 				opponent                                                   string
 				venue                                                      string
@@ -157,11 +170,14 @@ func run(email, name string) error {
 				 progressive_passes,final_third_entries,turnovers,recoveries,duels_won,notes,status)
 				 VALUES($1,$2,$3,$4,'Sample League','LEAGUE',$5,'Bandung',$6,$7,$8,'1-4-3-3',$9,$10,$11,$12,$13,$14,$15,$16,$17,19,
 				 'Sample match record for demonstration.','COMPLETED')`,
-					matchID, orgID, teamID, sample.opponent, time.Now().AddDate(0, 0, -6-7*number), sample.venue,
+					matchID, orgID, teamID, sample.opponent, at(lastSaturday(date(now, loc)).AddDate(0, 0, -7*number), 15*60), sample.venue,
 					sample.scoreFor, sample.scoreAgainst, sample.possession, sample.shots, sample.onTarget, sample.passes,
 					sample.completed, sample.progressive, sample.finalThird, sample.turnovers, sample.rec); err != nil {
 					return err
 				}
+				current.matches = append(current.matches, seededMatch{id: matchID,
+					starts:   at(lastSaturday(date(now, loc)).AddDate(0, 0, -7*number), 15*60),
+					scoreFor: sample.scoreFor, scoreAgainst: sample.scoreAgainst})
 				if number > 0 {
 					continue
 				}
@@ -177,6 +193,7 @@ func run(email, name string) error {
 					}
 				}
 			}
+			seeded = append(seeded, current)
 		}
 		return nil
 	})
@@ -229,8 +246,10 @@ func run(email, name string) error {
 		return fmt.Errorf("the sample session does not satisfy plan validation: %w", err)
 	}
 	err = db.WithIdentity(ctx, orgID, userID, func(tx pgx.Tx) error {
-		_, err := training.Insert(ctx, tx, orgID, firstTeam, userID, "COACH_CREATED", raw)
-		return err
+		if _, err := training.Insert(ctx, tx, orgID, firstTeam, userID, "COACH_CREATED", raw); err != nil {
+			return err
+		}
+		return seedActivity(ctx, tx, orgID, userID, facilityID, loc, now, seeded)
 	})
 	if err != nil {
 		return err
