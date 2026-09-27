@@ -9,9 +9,10 @@ import type { CalendarEvent, Citation, Conversation, CurriculumSuggestion, Items
 import { permissionsFor, todayIn, trainingDayCount } from "../../lib/curriculum";
 import { useWorkspace } from "../../components/session";
 import { RequireTeam } from "../../components/shell";
-import { Badge, Empty, ErrorNotice, Loading, PageHeading } from "../../components/ui";
+import { Empty, ErrorNotice, Loading, PageHeading } from "../../components/ui";
 import { AnswerMarkdown } from "../../components/chat/markdown";
 import { SourceList } from "../../components/chat/sources";
+import { AnswerProgress, DraftingNote, type AnswerStage } from "../../components/chat/progress";
 import { CurriculumCard } from "../../components/chat/curriculum-card";
 import { draftCurriculum, readSuggestion, runningDrafts, upcomingStart, type DraftState } from "../../components/chat/curriculum-draft";
 import styles from "../../components/chat/chat.module.css";
@@ -27,6 +28,10 @@ const suggestions = [
 type Turn = {
   id: string; role: "user" | "assistant"; content: string; sources?: Citation[]; trainingId?: string;
   suggestion?: CurriculumSuggestion; curriculumId?: string;
+  /** Team-data tools the answer read, in the order they were first called. */
+  tools?: string[];
+  /** What a live answer is doing, for the progress shown in its bubble. */
+  stage?: AnswerStage;
   /** The start date the stored answer suggested, when `suggestion` was moved past it. */
   suggestedStart?: string;
   /** Stored by the server, so `id` is the message id. */
@@ -47,6 +52,7 @@ function storedTurn(message: Message, today: string): Turn {
     role: message.role === "user" ? "user" : "assistant",
     content: message.content,
     sources: metadata.sources,
+    tools: metadata.tools ?? undefined,
     trainingId: metadata.training_id,
     // An older answer's start date may have passed since it was written. A linked answer keeps
     // showing what it suggested; the curriculum has its own dates.
@@ -75,8 +81,6 @@ export default function CoachPage() {
   const [exchange, setExchange] = useState<Exchange | null>(null);
   const [streaming, setStreaming] = useState(false);
   const [sendError, setSendError] = useState<unknown>(null);
-  const [sources, setSources] = useState<Citation[]>([]);
-  const [tools, setTools] = useState<string[]>([]);
   const [proposal, setProposal] = useState<Training | null>(null);
   // Curriculum drafts by the message id of the answer that proposed them, so they survive the
   // refetch that replaces the live answer. Drafts still running from an earlier visit show as pending.
@@ -92,7 +96,6 @@ export default function CoachPage() {
     setConversationId("");
     setExchange(null);
     setProposal(null);
-    setSources([]);
   }
 
   const messagesPath = (conversation: string) => orgPath(organizationId, `/conversations/${conversation}/messages`);
@@ -143,7 +146,6 @@ export default function CoachPage() {
     if (!message.trim() || streaming) return;
     setSendError(null);
     setProposal(null);
-    setTools([]);
     setStreaming(true);
     const controller = new AbortController();
     abort.current = controller;
@@ -166,7 +168,7 @@ export default function CoachPage() {
       setExchange({
         conversationId: id,
         question: { id: `local-${Date.now()}`, role: "user", content: message, saved: false },
-        answer: { id: answerId, role: "assistant", content: "", saved: false, answering: true },
+        answer: { id: answerId, role: "assistant", content: "", saved: false, answering: true, stage: "reading" },
       });
       setDraft("");
       await streamMessage(messagesPath(id), message, controller.signal, (event) => {
@@ -175,14 +177,17 @@ export default function CoachPage() {
           updateAnswer((turn) => ({ content: turn.content + chunk }));
         }
         if (event.event === "context") {
-          // Each event carries every source found so far, so the latest list replaces the last.
+          // Each event carries every source found so far, so the latest list replaces the last;
+          // tools are those of one round, so they add up.
           const context = event.data as { sources?: Citation[]; tools?: string[] };
-          const found = context.sources;
-          if (found?.length) {
-            setSources(found);
-            updateAnswer(() => ({ sources: found }));
-          }
-          if (context.tools?.length) setTools((current) => [...new Set([...current, ...context.tools!])]);
+          updateAnswer((turn) => ({
+            stage: turn.stage === "drafting" ? turn.stage : "thinking",
+            ...(context.sources?.length ? { sources: context.sources } : {}),
+            ...(context.tools?.length ? { tools: [...new Set([...(turn.tools ?? []), ...context.tools])] } : {}),
+          }));
+        }
+        if (event.event === "status" && (event.data as { step?: string }).step === "drafting_training") {
+          updateAnswer(() => ({ stage: "drafting" }));
         }
         if (event.event === "proposal") {
           const session = event.data as Training;
@@ -225,7 +230,6 @@ export default function CoachPage() {
     setConversationId("");
     setExchange(null);
     setProposal(null);
-    setSources([]);
   }
 
   const teamDefault = trainingDayCount(team?.training_days ?? []);
@@ -279,15 +283,21 @@ export default function CoachPage() {
               {turns.map((turn) => (
                 <article className={`message ${turn.role}`} key={turn.id}>
                   <div className="role">{turn.role === "user" ? "You" : "AI coach"}</div>
+                  {turn.role === "assistant" && (
+                    <AnswerProgress
+                      stage={turn.stage}
+                      tools={turn.tools}
+                      sourceCount={turn.sources?.length ?? 0}
+                      answering={!!turn.answering}
+                      hasText={!!turn.content}
+                    />
+                  )}
                   {turn.role === "user" ? (
                     <div className="body">{turn.content}</div>
                   ) : turn.content ? (
                     <AnswerMarkdown className="body" content={turn.content} sources={turn.sources} streaming={!!turn.answering} />
-                  ) : turn.answering ? (
-                    <div className="body">
-                      <span className={styles.typing} role="status" aria-label="The AI coach is writing"><span /><span /><span /></span>
-                    </div>
                   ) : null}
+                  {turn.answering && turn.stage === "drafting" && <DraftingNote />}
                   {turn.trainingId && (
                     <div className={styles.turnActions}>
                       <Link className="button secondary small" href={`/training/${turn.trainingId}`}>Open the drafted session</Link>
@@ -368,22 +378,6 @@ export default function CoachPage() {
                   <div key={event.id} className="small">{dateTime(event.starts_at, event.timezone)} · {event.title}</div>
                 ))}
               </div>
-              {tools.length > 0 && (
-                <div>
-                  <p className="muted small">Data used in this answer</p>
-                  <div className="row">{tools.map((tool) => <Badge key={tool}>{tool.replace(/_/g, " ")}</Badge>)}</div>
-                </div>
-              )}
-              {sources.length > 0 && (
-                <div>
-                  <p className="muted small">Knowledge sources</p>
-                  <div className="stack">
-                    {sources.map((citation) => (
-                      <Link key={citation.id} href={`/knowledge/${citation.document_id}`} className="small">{citation.title} · page {citation.page}</Link>
-                    ))}
-                  </div>
-                </div>
-              )}
               <p className="muted small">
                 The assistant drafts and analyses. It never schedules, edits or deletes anything on its own.
               </p>

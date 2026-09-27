@@ -195,9 +195,11 @@ func (s *Service) postMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	metadata := map[string]any{"intents": intent.Intents, "sources": tc.citations}
+	metadata := map[string]any{"intents": intent.Intents, "sources": tc.citations, "tools": tc.seenTools}
 	var proposal *training.Session
 	if intent.WantsTrainingPlan {
+		// Drafting runs after the answer has streamed and takes a while; the chat says so.
+		events.send("status", map[string]string{"step": "drafting_training"})
 		session, planUsage, err := s.proposeTraining(ctx, tc, conversation, in.Message, teamContext, answer, intent)
 		usage = append(usage, planUsage...)
 		switch {

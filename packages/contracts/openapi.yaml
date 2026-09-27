@@ -1943,6 +1943,7 @@ components:
           properties:
             intents: { type: array, items: { type: string } }
             sources: { type: array, items: { $ref: "#/components/schemas/Citation" } }
+            tools: { type: [array, "null"], items: { type: string }, description: "Team-data tools the assistant called for this answer, in order." }
             training_id: { type: string, format: uuid }
             curriculum_suggestion: { $ref: "#/components/schemas/CurriculumSuggestion" }
             curriculum_id: { type: string, format: uuid, description: "The curriculum drafted from curriculum_suggestion, once linked." }

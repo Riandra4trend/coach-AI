@@ -3679,6 +3679,8 @@ export interface components {
             metadata?: {
                 intents?: string[];
                 sources?: components["schemas"]["Citation"][];
+                /** @description Team-data tools the assistant called for this answer, in order. */
+                tools?: string[] | null;
                 /** Format: uuid */
                 training_id?: string;
                 curriculum_suggestion?: components["schemas"]["CurriculumSuggestion"];
