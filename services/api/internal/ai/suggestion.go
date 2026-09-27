@@ -53,10 +53,13 @@ type curriculumLength struct {
 }
 
 // curriculumLengthFor picks the generator's length option nearest to what the coach asked for.
-// An unstated length gets the shortest plan, which is the quickest to review. Codes, weeks and
-// labels mirror lengthOptions in the curriculum package.
+// An unstated length gets four weeks, the shortest plan that still shows a progression; two
+// weeks only when the coach asks for that little. Codes, weeks and labels mirror lengthOptions
+// in the curriculum package.
 func curriculumLengthFor(weeks int) curriculumLength {
 	switch {
+	case weeks >= 1 && weeks <= 2:
+		return curriculumLength{"2_WEEKS", 2, "2 weeks"}
 	case weeks <= 4:
 		return curriculumLength{"4_WEEKS", 4, "4 weeks"}
 	case weeks <= 6:

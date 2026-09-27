@@ -69,7 +69,7 @@ export function linkCurriculum(organizationId: string, answer: AnswerRef, curric
 }
 
 const lengthPhrases: Record<string, string> = {
-  "4_WEEKS": "a 4-week", "6_WEEKS": "a 6-week", "8_WEEKS": "an 8-week", "12_WEEKS": "a 12-week",
+  "2_WEEKS": "a 2-week", "4_WEEKS": "a 4-week", "6_WEEKS": "a 6-week", "8_WEEKS": "an 8-week", "12_WEEKS": "a 12-week",
   HALF_SEASON: "a half-season", FULL_SEASON: "a full-season",
 };
 /** "an 8-week", for "Drafting an 8-week curriculum". */

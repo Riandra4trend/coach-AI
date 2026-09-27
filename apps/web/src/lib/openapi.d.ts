@@ -1934,7 +1934,7 @@ export interface paths {
         put?: never;
         /**
          * Draft a curriculum with the assistant (DRAFT, AI_GENERATED)
-         * @description Requires training:write and ai:use. The assistant reads the team profile, squad, recent training and feedback, results, fixtures inside the window and the knowledge library, and must follow age-appropriate rules. The server computes all dates from start_date, validates the structure (weekly blocks for 4-12 weeks; 2-4 week blocks for a season, 5-10 blocks for HALF_SEASON and 10-14 for FULL_SEASON), and stores only sources that were retrieved and are still readable. Up to two model calls; nothing is stored unless a draft passes validation.
+         * @description Requires training:write and ai:use. The assistant reads the team profile, squad, recent training and feedback, results, fixtures inside the window and the knowledge library, and must follow age-appropriate rules. The server computes all dates from start_date, validates the structure (weekly blocks for 2-12 weeks; 2-4 week blocks for a season, 5-10 blocks for HALF_SEASON and 10-14 for FULL_SEASON), and stores only sources that were retrieved and are still readable. Up to two model calls; nothing is stored unless a draft passes validation.
          */
         post: {
             parameters: {
@@ -3696,7 +3696,7 @@ export interface components {
         /** @description A multi-week plan the assistant proposes instead of writing it in the chat. Its length, focus, start_date, sessions_per_week and notes, with the conversation's team_id and an empty title, form a POST /curricula/generate body that passes that endpoint's validation. weeks and label are for display only; that endpoint rejects unknown fields, so they must not be sent to it. */
         CurriculumSuggestion: {
             /** @enum {string} */
-            length: "4_WEEKS" | "6_WEEKS" | "8_WEEKS" | "12_WEEKS" | "HALF_SEASON" | "FULL_SEASON";
+            length: "2_WEEKS" | "4_WEEKS" | "6_WEEKS" | "8_WEEKS" | "12_WEEKS" | "HALF_SEASON" | "FULL_SEASON";
             /** @description Weeks the length covers: 4, 6, 8, 12, 20 or 40. */
             weeks: number;
             /** @description For display, e.g. "8 weeks" or "half season (20 weeks)". */
@@ -3917,7 +3917,7 @@ export interface components {
              * @description HALF_SEASON is 20 weeks and FULL_SEASON 40 weeks.
              * @enum {string}
              */
-            length: "4_WEEKS" | "6_WEEKS" | "8_WEEKS" | "12_WEEKS" | "HALF_SEASON" | "FULL_SEASON";
+            length: "2_WEEKS" | "4_WEEKS" | "6_WEEKS" | "8_WEEKS" | "12_WEEKS" | "HALF_SEASON" | "FULL_SEASON";
             /** @description 0 or omitted: the number of team training days, or 2. */
             sessions_per_week?: number;
             focus: string;

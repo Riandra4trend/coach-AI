@@ -37,6 +37,7 @@ type lengthOption struct {
 }
 
 var lengthOptions = map[string]lengthOption{
+	"2_WEEKS":     {Code: "2_WEEKS", Weeks: 2, MinBlocks: 2, MaxBlocks: 2, Label: "2 weeks"},
 	"4_WEEKS":     {Code: "4_WEEKS", Weeks: 4, MinBlocks: 4, MaxBlocks: 4, Label: "4 weeks"},
 	"6_WEEKS":     {Code: "6_WEEKS", Weeks: 6, MinBlocks: 6, MaxBlocks: 6, Label: "6 weeks"},
 	"8_WEEKS":     {Code: "8_WEEKS", Weeks: 8, MinBlocks: 8, MaxBlocks: 8, Label: "8 weeks"},
@@ -82,7 +83,7 @@ func (in *generateInput) clean() (lengthOption, time.Time, error) {
 	}
 	option, ok := lengthOptions[strings.ToUpper(strings.TrimSpace(in.Length))]
 	if !ok {
-		return lengthOption{}, time.Time{}, fail(400, "length must be one of 4_WEEKS, 6_WEEKS, 8_WEEKS, 12_WEEKS, HALF_SEASON or FULL_SEASON.")
+		return lengthOption{}, time.Time{}, fail(400, "length must be one of 2_WEEKS, 4_WEEKS, 6_WEEKS, 8_WEEKS, 12_WEEKS, HALF_SEASON or FULL_SEASON.")
 	}
 	start, err := parseDate(in.StartDate, "start_date")
 	if err != nil {

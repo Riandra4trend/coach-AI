@@ -18,7 +18,7 @@ approves a plan, and a coach puts it in the calendar.
 | Knowledge base: upload, extract, chunk, embed, index, search, cite, re-index, delete | Implemented |
 | Gemini assistant: intent classification, typed read tools, streaming answers, validated plan drafts, retry and model fallback | Implemented |
 | Google Calendar export, including reconnect and disconnect | Implemented |
-| Curriculum: multi-week plans (4–12 weeks, half or full season), AI drafts grounded in the knowledge library, block sessions, schedule preview and all-or-nothing confirm | Implemented |
+| Curriculum: multi-week plans (2–12 weeks, half or full season), AI drafts grounded in the knowledge library, block sessions, schedule preview and all-or-nothing confirm | Implemented |
 | Matches: fixtures and results, team and player statistics, zone-tagged events, coach observations, grounded AI match reviews | Implemented |
 | Analytics: results and trends, training balance by theme, weekly session-RPE load, attendance, player pages, metric-cited AI insights | Implemented |
 | Global coaching library: official federation and open-access publications imported with `knowledge-import` | Implemented |

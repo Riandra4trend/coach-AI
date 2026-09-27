@@ -57,6 +57,7 @@ export type SchedulePreview = {
 export type ScheduleResult = { items: CalendarEvent[]; warnings: string[] };
 
 export const lengthOptions = [
+  { value: "2_WEEKS", label: "2 weeks", weeks: 2 },
   { value: "4_WEEKS", label: "4 weeks", weeks: 4 },
   { value: "6_WEEKS", label: "6 weeks", weeks: 6 },
   { value: "8_WEEKS", label: "8 weeks", weeks: 8 },
