@@ -1,0 +1,21 @@
+.env
+.env.local
+.env.*
+!.env.example
+node_modules/
+.next/
+out/
+apps/web/test-results/
+apps/web/playwright-report/
+services/api/bin/
+# Binaries left behind by `go build ./cmd/<name>` run inside services/api
+/services/api/api
+/services/api/migrate
+/services/api/worker
+/services/api/seed
+/services/api/knowledge-import
+*.log
+.DS_Store
+# Downloaded coaching documents are third-party copyrighted originals, kept for internal
+# reference only. The manifest records where each one came from, so they can be re-fetched.
+knowledge/library/
