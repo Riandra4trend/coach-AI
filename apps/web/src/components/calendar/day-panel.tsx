@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { Plus } from "lucide-react";
 import type { Ref } from "react";
 import type { CalendarEvent } from "../../lib/types";
@@ -51,6 +52,9 @@ export function DayPanel({ date, today, segments, headingRef, facilityNames, onO
                     </span>
                   </span>
                 </button>
+                {event.training_id && (
+                  <Link className={styles.agendaLink} href={`/training/${event.training_id}`}>Open training plan</Link>
+                )}
               </li>
             );
           })}

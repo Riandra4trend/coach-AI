@@ -35,13 +35,13 @@ function keyTarget(key: string, date: string): string | null {
 /**
  * Six weeks around the selected month. Arrow keys move the selected day (and page to the next or
  * previous month at the edges); only the selected day's button is in the tab order. Clicking a
- * cell's empty space adds an event on that day; on narrow screens it selects the day instead, and
- * the panel under the grid lists it.
+ * cell's empty space opens that day in the panel under the grid, which lists its events with links
+ * to their training plans; the cell's + button adds an event.
  */
 export function MonthGrid({
-  days, selected, today, byDay, labelledBy, narrow, highlight, onSelect, onOpen, onAdd, onMore,
+  days, selected, today, byDay, labelledBy, highlight, onSelect, onOpen, onAdd, onMore,
 }: {
-  days: string[]; selected: string; today: string; byDay: Map<string, Segment[]>; labelledBy: string; narrow: boolean;
+  days: string[]; selected: string; today: string; byDay: Map<string, Segment[]>; labelledBy: string;
   highlight: string; onSelect: (date: string) => void; onOpen: (event: CalendarEvent) => void;
   onAdd: (date: string) => void; onMore: (date: string) => void;
 }) {
@@ -66,8 +66,7 @@ export function MonthGrid({
   const onCellClick = (event: MouseEvent<HTMLDivElement>, date: string) => {
     // Only clicks on the cell itself or its empty event area: buttons inside handle their own.
     if ((event.target as HTMLElement).closest("button")) return;
-    onSelect(date);
-    if (!narrow) onAdd(date);
+    onMore(date);
   };
 
   const weeks = Array.from({ length: days.length / 7 }, (_, index) => days.slice(index * 7, index * 7 + 7));
@@ -101,7 +100,7 @@ export function MonthGrid({
                     tabIndex={isSelected ? 0 : -1}
                     aria-label={dayLabel(date, segments.length, today)}
                     aria-current={date === today ? "date" : undefined}
-                    onClick={() => onSelect(date)}
+                    onClick={() => onMore(date)}
                     onKeyDown={(event) => onKeyDown(event, date)}
                   >
                     {Number(date.slice(8))}
