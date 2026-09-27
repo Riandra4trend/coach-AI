@@ -31,8 +31,9 @@ approves a plan, and a coach puts it in the calendar.
   on the server, cite only sources they were given, and cap HIGH load to MEDIUM for U10 and
   younger. "Draft session" turns an outline into a normal training draft that still needs approval.
   Scheduling previews each linked session on the team's training days in the academy's time zone,
-  skipping match days and the dates you exclude, then re-checks everything on confirm and creates
-  every event or none.
+  skipping match days and the dates you exclude. On the planning board the coach drags sessions to
+  other days inside their block (or places them by click and keyboard); confirming re-checks
+  everything and creates every event or none.
 - **Matches.** Writes need `match:write` (owner, academy admin, technical director, head coach,
   assistant coach, analyst). Events can be tagged from kick-off (15-minute allowance) or on a
   completed match, on a 3×3 pitch grid. `PUT /player-stats` replaces the whole sheet and requires

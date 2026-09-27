@@ -82,28 +82,90 @@ ol.outline-list > .outline-row .outline-body strong::before { content: counter(o
   display: inline-flex; align-items: center; gap: 6px; padding: 2px 2px 2px 10px; border: 1px solid var(--line);
   border-radius: 999px; background: var(--surface-2); font-size: 0.8rem;
 }
-.schedule-table { min-width: 860px; }
-.schedule-table td { font-size: 0.84rem; }
-.schedule-table input[type="date"], .schedule-table input[type="time"] { min-width: 132px; min-height: 36px; padding: 4px 8px; }
-.schedule-table .row-check { width: 22px; height: 22px; min-height: 22px; accent-color: var(--green-600); }
-.schedule-table tr.included td { background: var(--green-100); }
-.schedule-table tr.included td:first-child { box-shadow: inset 3px 0 0 var(--green-600); }
+
+/* Planner board: sessions on the left, the curriculum's weeks on the right. */
+.planner { display: grid; grid-template-columns: minmax(250px, 320px) minmax(0, 1fr); gap: 16px; align-items: start; }
+.planner-list {
+  position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow-y: auto; display: flex; flex-direction: column; gap: 10px;
+  padding: 14px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface);
+}
+.planner-list-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.planner-group h4 { font-size: 0.8rem; margin: 4px 0 6px; }
+.planner-cards { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.plan-card {
+  display: flex; flex-direction: column; gap: 6px; padding: 9px 10px; border: 1px solid var(--line);
+  border-left: 3px solid var(--ink-300); border-radius: var(--radius); background: var(--surface-2);
+}
+.plan-card.is-placed { border-left-color: var(--green-600); background: var(--surface); }
+.plan-card.has-problem { border-left-color: var(--red); }
+.plan-card.is-picked { box-shadow: 0 0 0 2px var(--green-500); }
+.plan-card-drag { display: flex; flex-direction: column; gap: 3px; cursor: grab; }
+.plan-card-drag:active { cursor: grabbing; }
+.plan-card-head { display: flex; align-items: flex-start; gap: 6px; font-size: 0.86rem; }
+.plan-card-head strong { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.plan-grip { color: var(--ink-300); letter-spacing: -2px; line-height: 1.3; user-select: none; }
+.plan-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.plan-time { display: inline-flex; align-items: center; gap: 6px; font-size: 0.76rem; font-weight: 600; color: var(--ink-500); }
+.plan-time input { min-height: 30px; padding: 2px 6px; width: auto; }
+.plan-card .field-error { margin: 0; }
+
+.planner-board { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.planner-message { margin: 0; padding: 6px 10px; border-radius: var(--radius); background: var(--surface-2); border: 1px solid var(--line); }
+.plan-grid { overflow-x: auto; }
+.plan-weekdays, .plan-days { display: grid; grid-template-columns: repeat(7, minmax(92px, 1fr)); gap: 4px; min-width: 660px; }
+.plan-weekdays { padding: 4px 0; }
+.plan-weekdays div { font-size: 0.72rem; font-weight: 700; color: var(--ink-500); text-align: center; }
+.plan-week { margin-top: 8px; min-width: 660px; }
+.plan-week-label { margin: 0 0 4px 2px; font-weight: 600; }
+.plan-day {
+  position: relative; min-height: 96px; display: flex; flex-direction: column; gap: 3px; padding: 5px;
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); transition: background 0.1s;
+}
+.plan-day.is-training { box-shadow: inset 0 3px 0 var(--green-100); }
+.plan-day.is-match { background: var(--red-bg); }
+.plan-day.is-outside, .plan-day.is-past { background: var(--surface-2); opacity: 0.6; }
+.planner.is-planning .plan-day.is-blocked { opacity: 0.35; }
+.plan-day.is-target { border: 1px dashed var(--green-600); background: var(--green-100); opacity: 1; }
+.plan-day.is-over { border-style: solid; box-shadow: 0 0 0 2px var(--green-500); }
+.plan-day-head { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+.plan-day-number { font-size: 0.74rem; font-weight: 700; color: var(--ink-700); }
+.plan-day .badge { font-size: 0.64rem; padding: 0 5px; }
+.plan-event, .plan-draft {
+  font-size: 0.7rem; line-height: 1.3; padding: 2px 5px; border-radius: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.plan-event { background: var(--tone-bg); color: var(--tone-ink); border-left: 2px solid var(--tone); }
+.plan-draft { border: 1px dashed var(--ink-300); color: var(--ink-500); }
+.plan-chip {
+  display: flex; align-items: stretch; border-radius: 4px; background: var(--green-600); color: var(--surface); cursor: grab;
+  font-size: 0.72rem; font-weight: 600; line-height: 1.3;
+}
+.plan-chip.has-problem { background: var(--red); }
+.plan-chip.is-picked { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--green-500); }
+/* Two lines of title fit a day cell; the full title is in the chip's tooltip. */
+.plan-chip-body {
+  flex: 1; min-width: 0; margin: 3px 5px; cursor: inherit; overflow: hidden; overflow-wrap: anywhere; /* margin, not padding: a clamped line would show in padding */
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
+}
+.plan-chip-time { font-variant-numeric: tabular-nums; opacity: 0.85; }
+.plan-chip-remove {
+  display: grid; place-items: center; width: 20px; min-height: 0; padding: 0; border: 0; border-left: 1px solid color-mix(in srgb, var(--surface) 35%, transparent);
+  background: transparent; color: inherit; cursor: pointer; border-radius: 0 4px 4px 0;
+}
+.plan-chip-remove:hover { background: rgb(0 0 0 / 15%); }
+.plan-day-pick {
+  margin-top: auto; min-height: 28px; padding: 2px 6px; font-size: 0.72rem; font-weight: 700; border: 1px solid var(--green-600);
+  border-radius: 4px; background: var(--surface); color: var(--green-700); cursor: pointer;
+}
+@media (max-width: 960px) {
+  .planner { grid-template-columns: minmax(0, 1fr); }
+  .planner-list { position: static; max-height: none; }
+}
+@media (prefers-reduced-motion: reduce) { .plan-day { transition: none; } }
 
 @media (max-width: 720px) {
   .edit-outline { grid-template-columns: minmax(0, 1fr); }
   .outline-row { grid-template-columns: minmax(0, 1fr); }
   .outline-action { justify-content: flex-start; }
-  /* The preview becomes one card per session; each cell keeps its column name as a label. */
-  .schedule-wrap { overflow-x: visible; border: none; background: transparent; }
-  .schedule-table, .schedule-table tbody, .schedule-table tr, .schedule-table td { display: block; width: 100%; min-width: 0; }
-  .schedule-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
-  .schedule-table tr { border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); margin-bottom: 10px; overflow: hidden; }
-  .schedule-table td { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 8px; border-bottom: 1px solid var(--line); padding: 8px 10px; }
-  .schedule-table td:last-child { border-bottom: none; }
-  .schedule-table td::before { content: attr(data-label); font-size: 0.72rem; font-weight: 600; color: var(--ink-500); }
-  .schedule-table td > * { grid-column: 2; }
-  .schedule-table input[type="date"], .schedule-table input[type="time"] { min-width: 0; width: 100%; }
-  .schedule-table tr.included td:first-child { box-shadow: none; }
 }
 @media (max-width: 480px) {
   .block-timeline { padding-left: 0; }
