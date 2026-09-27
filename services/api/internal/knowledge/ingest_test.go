@@ -11,7 +11,7 @@ import (
 // long manuals on River's one-minute default.
 func TestIngestWorkerTimeoutOverridesRiverDefault(t *testing.T) {
 	var worker river.Worker[IngestArgs] = &ingestWorker{}
-	if got := worker.Timeout(&river.Job[IngestArgs]{}); got != 20*time.Minute {
-		t.Fatalf("ingestion timeout is %v, want 20m", got)
+	if got := worker.Timeout(&river.Job[IngestArgs]{}); got != 45*time.Minute {
+		t.Fatalf("ingestion timeout is %v, want 45m", got)
 	}
 }
