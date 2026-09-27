@@ -4,16 +4,18 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useId, useMemo, useState, type FormEvent } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { api, orgPath, useAction, useResource } from "../../../../lib/api";
-import type { Facility, Items } from "../../../../lib/types";
+import { api, orgPath, queryString, useAction, useResource } from "../../../../lib/api";
+import type { CalendarEvent, Facility, Items } from "../../../../lib/types";
 import {
-  clockIn, formatDay, formatInstant, formatRange, hasStatus, instantRFC3339, isDate, permissionsFor,
+  addDays, clockIn, formatDay, formatInstant, formatRange, hasStatus, instantRFC3339, isDate, permissionsFor, todayIn,
   type CurriculumDetail, type SchedulePreview, type ScheduleResult,
 } from "../../../../lib/curriculum";
+import { resolveZone, startOfWeek, zonedInstant } from "../../../../components/calendar/dates";
 import { useWorkspace } from "../../../../components/session";
 import { Loading, PageHeading } from "../../../../components/ui";
 import { ActionError, Progress, StatusBadge, Warnings } from "../../../../components/curriculum/common";
-import { PreviewTable, initialChoices, planned, rowProblems, type RowChoice } from "../../../../components/curriculum/schedule-preview";
+import { PlannerBoard } from "../../../../components/curriculum/planner-board";
+import { initialChoices, planItems, planned, rowProblems, type RowChoice } from "../../../../components/curriculum/schedule-preview";
 import "../../curriculum.css";
 
 type PreviewForm = { start_time: string; facility_id: string; location: string; skip_dates: string[]; include_unapproved: boolean };
@@ -25,7 +27,7 @@ const unplacedLabels: Record<string, string> = {
 export default function ScheduleCurriculumPage() {
   const params = useParams<{ id: string }>();
   const id = useId();
-  const { organizationId, organization } = useWorkspace();
+  const { organizationId, organization, teams } = useWorkspace();
   const can = permissionsFor(organization?.role);
   const path = organizationId ? orgPath(organizationId, `/curricula/${encodeURIComponent(params.id)}`) : null;
   const detail = useResource<CurriculumDetail>(path);
@@ -39,16 +41,34 @@ export default function ScheduleCurriculumPage() {
   const [checkedAt, setCheckedAt] = useState(0);
   const [result, setResult] = useState<ScheduleResult | null>(null);
 
+  const blocks = useMemo(() => detail.data?.blocks ?? [], [detail.data]);
   const previewing = useMutation<SchedulePreview, Error, PreviewForm>({
     mutationFn: (body) => api<SchedulePreview>(`${path}/schedule/preview`, { method: "POST", body }),
-    onSuccess: (data) => { setPreview(data); setChoices(initialChoices(data)); setCheckedAt(Date.now()); },
+    onSuccess: (data) => { setPreview(data); setChoices(initialChoices(data, planItems(data, blocks))); setCheckedAt(Date.now()); },
   });
   const confirm = useAction(async (body: { version: number; slots: unknown[] }) =>
     api<ScheduleResult>(`${path}/schedule`, { method: "POST", body }));
 
-  const blocks = useMemo(() => detail.data?.blocks ?? [], [detail.data]);
-  const problems = useMemo(() => preview ? rowProblems(preview, choices, blocks, checkedAt) : {}, [preview, choices, blocks, checkedAt]);
-  const rows = useMemo(() => preview ? planned(preview, choices) : [], [preview, choices]);
+  // The team's calendar over the curriculum's weeks, for the board: what is already booked, and
+  // the match days it must avoid.
+  const timezone = resolveZone(organization?.timezone);
+  const span = detail.data;
+  const eventsPath = organizationId && span && can.schedule
+    ? orgPath(organizationId, `/calendar/events${queryString({
+      team_id: span.team_id,
+      from: new Date(zonedInstant(startOfWeek(span.start_date), 0, timezone)).toISOString(),
+      to: new Date(zonedInstant(addDays(startOfWeek(span.end_date), 7), 0, timezone)).toISOString(),
+    })}`)
+    : null;
+  const teamEvents = useResource<Items<CalendarEvent>>(eventsPath);
+  const events = useMemo(() => teamEvents.data?.items ?? [], [teamEvents.data]);
+  const [openedAt] = useState(() => Date.now());
+  const today = todayIn(timezone, checkedAt || openedAt);
+
+  const items = useMemo(() => preview ? planItems(preview, blocks) : [], [preview, blocks]);
+  const problems = useMemo(() => preview ? rowProblems(items, choices, preview, events, today, checkedAt) : {},
+    [items, choices, preview, events, today, checkedAt]);
+  const rows = useMemo(() => preview ? planned(items, choices, preview.timezone) : [], [items, choices, preview]);
 
   function runPreview(event?: FormEvent) {
     event?.preventDefault();
@@ -68,8 +88,8 @@ export default function ScheduleCurriculumPage() {
     confirm.mutate({
       version: preview.version,
       slots: rows.map((row) => ({
-        training_id: row.slot.training_id, starts_at: row.starts, ends_at: instantRFC3339(row.endMs, preview.timezone),
-        facility_id: row.slot.facility_id ?? "", location: row.slot.location,
+        training_id: row.item.trainingId, starts_at: row.starts, ends_at: instantRFC3339(row.endMs, preview.timezone),
+        facility_id: row.item.slot?.facility_id ?? preview.facility_id ?? "", location: row.item.slot?.location ?? preview.location,
       })),
     }, { onSuccess: (data) => { setResult(data); setPreview(null); } });
   }
@@ -87,7 +107,7 @@ export default function ScheduleCurriculumPage() {
   const heading = (
     <PageHeading
       title="Schedule curriculum"
-      description={`${curriculum.title} · ${formatRange(curriculum.start_date, curriculum.end_date)}. Linked sessions are placed on the team's training days inside their block, skipping match days. Nothing is added until you confirm.`}
+      description={`${curriculum.title} · ${formatRange(curriculum.start_date, curriculum.end_date)}. The preview suggests a training day for each approved session inside its block; drag sessions onto other days to change it. Nothing is added until you confirm.`}
       actions={<StatusBadge status={curriculum.status} />}
     />
   );
@@ -135,6 +155,9 @@ export default function ScheduleCurriculumPage() {
   );
 
   const issues = Object.keys(problems).length;
+  const onBoard = new Set(items.map((item) => item.trainingId));
+  const unplaced = preview?.unplaced.filter((item) => !onBoard.has(item.training_id)) ?? [];
+  const team = teams.find((item) => item.id === curriculum.team_id);
   const confirmable = !!preview && preview.can_confirm && rows.length > 0 && issues === 0;
 
   return (
@@ -210,34 +233,36 @@ export default function ScheduleCurriculumPage() {
       {preview && (
         <section className="stack" aria-labelledby={`${id}-preview`}>
           <div className="between">
-            <h2 id={`${id}-preview`}>Preview</h2>
+            <h2 id={`${id}-preview`}>Plan the sessions</h2>
             <span className="muted small">Times in {preview.timezone}</span>
           </div>
           {preview.notice && <p className="notice warning">{preview.notice}</p>}
-          <PreviewTable preview={preview} choices={choices} problems={problems} blocks={blocks} disabled={confirm.isPending}
-            onChange={(trainingId, choice) => setChoices((current) => ({ ...current, [trainingId]: choice }))} />
+          <ActionError error={teamEvents.error} />
+          <PlannerBoard
+            items={items}
+            choices={choices}
+            problems={problems}
+            preview={preview}
+            start={curriculum.start_date}
+            end={curriculum.end_date}
+            blocks={blocks}
+            events={events}
+            trainingDays={team?.training_days ?? []}
+            today={today}
+            disabled={confirm.isPending}
+            onChange={(trainingId, choice) => setChoices((current) => ({ ...current, [trainingId]: choice }))}
+            onReset={() => setChoices(initialChoices(preview, items))}
+          />
 
-          {preview.unplaced.length > 0 && (
+          {unplaced.length > 0 && (
             <div className="card">
-              <h3>Not placed</h3>
+              <h3>Not ready to schedule</h3>
               <ul className="plain-list">
-                {preview.unplaced.map((item) => (
+                {unplaced.map((item) => (
                   <li key={item.training_id}>
                     <Link href={`/training/${item.training_id}`}>{item.title}</Link>{" "}
                     <span className="badge amber">{unplacedLabels[item.reason] ?? item.reason}</span>
                     <div className="muted small">Block {item.block_sequence}: {item.block_title}. {item.message}</div>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-          {preview.skipped_days.length > 0 && (
-            <div className="card">
-              <h3>Training days left free</h3>
-              <ul className="plain-list">
-                {preview.skipped_days.map((day) => (
-                  <li key={day.date} className="small">
-                    <strong>{formatDay(day.date)}</strong>: {day.reason === "MATCH_DAY" ? `match day (${day.detail})` : day.detail}
                   </li>
                 ))}
               </ul>
@@ -252,7 +277,7 @@ export default function ScheduleCurriculumPage() {
 
           <div className="card stack">
             <p className="small" aria-live="polite">
-              {rows.length === 1 ? "1 session selected" : `${rows.length} sessions selected`}
+              {rows.length === 1 ? "1 session on the board" : `${rows.length} sessions on the board`}
               {issues > 0 && ` · ${issues === 1 ? "1 row needs" : `${issues} rows need`} attention`}
               . Every slot is checked again when you confirm; if one fails, nothing is added.
             </p>
