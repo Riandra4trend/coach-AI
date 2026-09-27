@@ -1,0 +1,185 @@
+package ai
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+
+	"google.golang.org/genai"
+)
+
+// Gemini returns 503 "high demand" and 429 per-model quota errors often enough, especially on
+// the free tier, that a single call is not a reliable way to answer a coach. Each model is
+// retried once after a short pause, then the next configured model is tried. Quotas are per
+// model, so a fallback usually succeeds when the primary is saturated.
+
+// firstChunkTimeout bounds how long a model may stay silent before it is treated as
+// unavailable; overloaded models have been observed holding a request for over a minute
+// before answering 503.
+var firstChunkTimeout = 40 * time.Second
+
+var retryPause = 1500 * time.Millisecond
+
+var errSilentModel = errors.New("the model sent nothing before the time limit")
+
+// unavailable remembers models the API reported as missing for this key, so later requests
+// skip them instead of paying for a guaranteed 404.
+var unavailable sync.Map
+
+// Models is the primary model followed by the configured fallbacks, without duplicates and
+// without models recently reported as unavailable to this API key.
+func (g *Gemini) Models() []string {
+	seen := map[string]bool{}
+	models := make([]string, 0, 1+len(g.cfg.GeminiFallbackModels))
+	for _, model := range append([]string{g.cfg.GeminiModel}, g.cfg.GeminiFallbackModels...) {
+		model = strings.TrimSpace(model)
+		if model == "" || seen[model] {
+			continue
+		}
+		seen[model] = true
+		if until, ok := unavailable.Load(model); ok && time.Now().Before(until.(time.Time)) {
+			continue
+		}
+		models = append(models, model)
+	}
+	if len(models) == 0 {
+		models = append(models, g.cfg.GeminiModel)
+	}
+	return models
+}
+
+func distinct(models []string) []string {
+	seen := map[string]bool{}
+	result := make([]string, 0, len(models))
+	for _, model := range models {
+		if model = strings.TrimSpace(model); model != "" && !seen[model] {
+			seen[model] = true
+			result = append(result, model)
+		}
+	}
+	return result
+}
+
+// retryable decides what a failed call deserves: another attempt on the same model, a move
+// to the next model, or neither (a request the API will reject every time).
+func retryable(err error) (sameModel, nextModel bool) {
+	if errors.Is(err, errSilentModel) {
+		return false, true
+	}
+	var api genai.APIError
+	if errors.As(err, &api) {
+		switch {
+		case api.Code == 429:
+			return false, true
+		case api.Code == 404:
+			return false, true
+		case api.Code >= 500:
+			return true, true
+		}
+		return false, false
+	}
+	message := strings.ToLower(err.Error())
+	for _, transient := range []string{"error sending request", "connection reset", "unexpected eof", "tls handshake", "i/o timeout", "503", "unavailable", "high demand"} {
+		if strings.Contains(message, transient) {
+			return true, true
+		}
+	}
+	return false, false
+}
+
+func markUnavailable(model string, err error) {
+	var api genai.APIError
+	if errors.As(err, &api) && api.Code == 404 {
+		unavailable.Store(model, time.Now().Add(15*time.Minute))
+	}
+}
+
+func pause(ctx context.Context, wait time.Duration) error {
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+// withFallback runs call for each candidate model until one succeeds. A failure after
+// delivered() reports true is returned as is: part of that answer already reached the
+// coach, so repeating it on another model would duplicate text.
+func withFallback(ctx context.Context, candidates []string, delivered func() bool, call func(ctx context.Context, model string) error) (string, error) {
+	var failures []string
+	var last error
+	for _, model := range candidates {
+		for attempt := 0; attempt < 2; attempt++ {
+			if attempt > 0 {
+				if err := pause(ctx, retryPause); err != nil {
+					return model, err
+				}
+			}
+			err := call(ctx, model)
+			if err == nil {
+				return model, nil
+			}
+			last = err
+			if ctx.Err() != nil || (delivered != nil && delivered()) {
+				return model, err
+			}
+			sameModel, nextModel := retryable(err)
+			markUnavailable(model, err)
+			if !nextModel {
+				return model, err
+			}
+			failures = append(failures, model+": "+shortError(err))
+			if !sameModel {
+				break
+			}
+		}
+		slog.WarnContext(ctx, "gemini model unavailable, trying the next configured model", "model", model, "error", shortError(last))
+	}
+	return "", fmt.Errorf("every configured Gemini model failed (%s): %w", strings.Join(failures, "; "), last)
+}
+
+func shortError(err error) string {
+	message := strings.Join(strings.Fields(err.Error()), " ")
+	if len(message) > 180 {
+		message = message[:180] + "…"
+	}
+	return message
+}
+
+// streamOnce runs one streamed generation. A model that sends nothing within
+// firstChunkTimeout is abandoned so the next model can be tried while the coach waits.
+func (g *Gemini) streamOnce(ctx context.Context, model string, contents []*genai.Content, config *genai.GenerateContentConfig,
+	handle func(*genai.GenerateContentResponse)) error {
+	attempt, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var silent sync.Once
+	timedOut := false
+	watchdog := time.AfterFunc(firstChunkTimeout, func() { silent.Do(func() { timedOut = true; cancel() }) })
+	defer watchdog.Stop()
+	received := false
+	for response, err := range g.client.Models.GenerateContentStream(attempt, model, contents, config) {
+		if err != nil {
+			if !received && ctx.Err() == nil {
+				silent.Do(func() {})
+				if timedOut {
+					return errSilentModel
+				}
+			}
+			return err
+		}
+		if !received {
+			received = true
+			watchdog.Stop()
+			silent.Do(func() {})
+		}
+		handle(response)
+	}
+	return nil
+}
