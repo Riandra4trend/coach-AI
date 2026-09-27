@@ -12,7 +12,7 @@ import { AIError, ActionError, LoadBadge, Progress, StatusBadge, Warnings } from
 export type DraftState = { pending: boolean; error?: unknown; result?: SessionDraft };
 
 // A cancelled or archived session no longer fills its outline; the server lets a new one take its place.
-const live = (session: LinkedSession) => session.status !== "CANCELLED" && session.status !== "ARCHIVED";
+export const live = (session: LinkedSession) => session.status !== "CANCELLED" && session.status !== "ARCHIVED";
 
 function SessionLink({ session, timezone, canUnlink, onUnlink, note }: {
   session: LinkedSession; timezone: string; canUnlink: boolean; onUnlink: (session: LinkedSession) => Promise<void>; note?: string;

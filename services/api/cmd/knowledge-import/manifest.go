@@ -178,8 +178,12 @@ func checkDocument(d Document, today time.Time) []string {
 	if !languagePattern.MatchString(d.Language) {
 		add("language must be a BCP 47 code such as en, id or pt-BR")
 	}
-	if problem := checkURL("source_url", d.SourceURL); problem != "" {
-		add("%s", problem)
+	// An original whose download address was not recorded may still be catalogued; its
+	// verification note says so, and -fetch cannot restore it.
+	if d.SourceURL != "" {
+		if problem := checkURL("source_url", d.SourceURL); problem != "" {
+			add("%s", problem)
+		}
 	}
 	if d.LandingURL != "" {
 		if problem := checkURL("landing_url", d.LandingURL); problem != "" {
@@ -297,6 +301,9 @@ func (d Document) source() string {
 	link := d.LandingURL
 	if link == "" {
 		link = d.SourceURL
+	}
+	if link == "" {
+		return d.Publisher
 	}
 	return d.Publisher + " — " + link
 }

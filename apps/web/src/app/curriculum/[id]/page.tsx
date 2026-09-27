@@ -13,7 +13,7 @@ import {
 import { useWorkspace } from "../../../components/session";
 import { Confirm, Loading, Modal, PageHeading } from "../../../components/ui";
 import { AIError, ActionError, LoadBadge, Progress, Sources, StatusBadge, Warnings } from "../../../components/curriculum/common";
-import { BlockCard, type DraftState } from "../../../components/curriculum/block-card";
+import { BlockCard, live, type DraftState } from "../../../components/curriculum/block-card";
 import { EditForm, type PatchBody } from "../../../components/curriculum/edit-form";
 import "../curriculum.css";
 
@@ -39,6 +39,7 @@ export default function CurriculumDetailPage() {
   const [drafts, setDrafts] = useState<Record<string, DraftState>>({});
   const [draftTarget, setDraftTarget] = useState<{ block: Block; index: number } | null>(null);
   const [draftNotes, setDraftNotes] = useState("");
+  const [bulk, setBulk] = useState<{ done: number; total: number; failed: boolean } | null>(null);
   const notesId = useId();
 
   const update = useAction(async (body: PatchBody) => api<CurriculumDetail>(path!, { method: "PATCH", body }));
@@ -65,20 +66,43 @@ export default function CurriculumDetailPage() {
     await api(`${path}/blocks/${session.block_id}/sessions/${session.id}`, { method: "DELETE" });
     refresh();
   }
-  async function draft(block: Block, index: number, notes: string) {
+  /** Drafts one outline's session; true when it was saved. */
+  async function draft(block: Block, index: number, notes: string): Promise<boolean> {
     const key = `${block.id}:${index}`;
     setDrafts((current) => ({ ...current, [key]: { pending: true } }));
     try {
       const result = await api<SessionDraft>(`${path}/blocks/${block.id}/outlines/${index}/draft`, { method: "POST", body: { notes } });
       setDrafts((current) => ({ ...current, [key]: { pending: false, result } }));
       refresh();
+      return true;
     } catch (failure) {
       setDrafts((current) => ({ ...current, [key]: { pending: false, error: failure } }));
+      return false;
+    }
+  }
+  // One at a time, so a long plan does not hit the model's rate limit all at once; the first
+  // failure (often an exhausted quota) stops the run and shows on its outline.
+  async function draftAll(targets: { block: Block; index: number }[]) {
+    setBulk({ done: 0, total: targets.length, failed: false });
+    for (const [position, target] of targets.entries()) {
+      if (!(await draft(target.block, target.index, ""))) {
+        setBulk({ done: position, total: targets.length, failed: true });
+        return;
+      }
+      setBulk({ done: position + 1, total: targets.length, failed: false });
     }
   }
 
   const linkedIds = useMemo(() => new Set((curriculum?.blocks ?? []).flatMap((block) => block.sessions.map((session) => session.id))), [curriculum]);
   const sessions = useMemo(() => (curriculum?.blocks ?? []).flatMap((block) => block.sessions.map((session) => ({ block, session }))), [curriculum]);
+  // Outlines with no live session linked and no draft of this visit saved or under way.
+  const undrafted = useMemo(() => (curriculum?.blocks ?? []).flatMap((block) => block.session_outlines
+    .map((_, index) => ({ block, index }))
+    .filter(({ index }) => {
+      const state = drafts[`${block.id}:${index}`];
+      return !state?.pending && !state?.result && !block.sessions.some((session) => session.outline_index === index && live(session));
+    })), [curriculum, drafts]);
+  const bulkRunning = !!bulk && !bulk.failed && bulk.done < bulk.total;
 
   if (detail.isPending) return <Loading label="Loading curriculum…" />;
   if (detail.error || !curriculum) return (
@@ -205,7 +229,25 @@ export default function CurriculumDetailPage() {
             <div className="between">
               <h2 id="timeline-heading">Block timeline</h2>
               {!can.write && <span className="muted small">Your role can view this curriculum but not change it.</span>}
+              {canDraft && capabilities.gemini && (undrafted.length > 0 || bulkRunning) && (
+                <button className="button secondary" type="button" disabled={bulkRunning} onClick={() => void draftAll(undrafted)}>
+                  {bulkRunning ? `Drafting ${bulk!.done + 1} of ${bulk!.total}…` : `Draft all sessions (${undrafted.length})`}
+                </button>
+              )}
             </div>
+            {bulkRunning && (
+              <Progress>
+                Drafting every planned session, one at a time ({bulk!.done} of {bulk!.total} done). Each takes a minute or two and
+                uses the AI quota. Keep this page open; each draft appears on its outline for you to review and approve.
+              </Progress>
+            )}
+            {bulk && !bulkRunning && (
+              <p className={bulk.failed ? "notice warning" : "notice info"} role="status">
+                {bulk.failed
+                  ? `Drafted ${bulk.done} of ${bulk.total} sessions, then one failed; its outline shows why. Try again when the AI is available.`
+                  : `Drafted ${bulk.total} ${bulk.total === 1 ? "session" : "sessions"}. Approve each one on the Training page, then use Schedule curriculum to put them on the calendar.`}
+              </p>
+            )}
             {canDraft && !capabilities.gemini && (
               <p className="notice warning">The AI assistant is not configured on this server, so sessions cannot be drafted from outlines. Link existing sessions instead.</p>
             )}

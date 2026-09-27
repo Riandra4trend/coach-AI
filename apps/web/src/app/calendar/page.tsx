@@ -13,7 +13,7 @@ import {
 } from "../../components/calendar/dates";
 import { DayPanel } from "../../components/calendar/day-panel";
 import { EventDetails, eventWhen } from "../../components/calendar/event-details";
-import { useCalendarEvents, useMediaQuery, useNow, usePreference } from "../../components/calendar/hooks";
+import { useCalendarEvents, useNow, usePreference } from "../../components/calendar/hooks";
 import { eventTypes, isCancelled, segmentsByDay } from "../../components/calendar/model";
 import { MonthGrid } from "../../components/calendar/month-grid";
 import { CalendarToolbar, Legend } from "../../components/calendar/toolbar";
@@ -41,7 +41,6 @@ export default function CalendarPage() {
   const titleId = useId();
   const panelHeading = useRef<HTMLHeadingElement>(null);
   const opener = useRef<HTMLElement | null>(null);
-  const narrow = useMediaQuery("(max-width: 699.98px)");
   const timezone = resolveZone(organization?.timezone);
   const now = useNow();
   const clock = wallClock(now, timezone);
@@ -200,8 +199,8 @@ export default function CalendarPage() {
           <ErrorNotice error={events.error} />
           {events.data && periodEmpty && (
             <p className={styles.hint}>
-              Nothing scheduled for {title}. {narrow ? "Tap" : "Click"} a day to add a match or team meeting, or schedule an
-              approved plan from the <Link href="/training">training library</Link>.
+              Nothing scheduled for {title}. Use + on a day to add a match or team meeting, or schedule an approved plan
+              from the <Link href="/training">training library</Link> or a <Link href="/curriculum">curriculum</Link>.
             </p>
           )}
           {view === "month" ? (
@@ -211,7 +210,6 @@ export default function CalendarPage() {
               today={today}
               byDay={byDay}
               labelledBy={titleId}
-              narrow={narrow}
               highlight={focus}
               onSelect={setPicked}
               onOpen={openDetails}

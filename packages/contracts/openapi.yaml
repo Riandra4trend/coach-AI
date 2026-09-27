@@ -865,7 +865,7 @@ paths:
         Requires training:write and ai:use. The assistant reads the team profile, squad, recent
         training and feedback, results, fixtures inside the window and the knowledge library, and
         must follow age-appropriate rules. The server computes all dates from start_date, validates
-        the structure (weekly blocks for 4-12 weeks; 2-4 week blocks for a season, 5-10 blocks for
+        the structure (weekly blocks for 2-12 weeks; 2-4 week blocks for a season, 5-10 blocks for
         HALF_SEASON and 10-14 for FULL_SEASON), and stores only sources that were retrieved and are
         still readable. Up to two model calls; nothing is stored unless a draft passes validation.
       requestBody:
@@ -1943,6 +1943,7 @@ components:
           properties:
             intents: { type: array, items: { type: string } }
             sources: { type: array, items: { $ref: "#/components/schemas/Citation" } }
+            tools: { type: [array, "null"], items: { type: string }, description: "Team-data tools the assistant called for this answer, in order." }
             training_id: { type: string, format: uuid }
             curriculum_suggestion: { $ref: "#/components/schemas/CurriculumSuggestion" }
             curriculum_id: { type: string, format: uuid, description: "The curriculum drafted from curriculum_suggestion, once linked." }
@@ -1957,7 +1958,7 @@ components:
         so they must not be sent to it.
       required: [length, weeks, label, focus, start_date, sessions_per_week, notes]
       properties:
-        length: { type: string, enum: [4_WEEKS, 6_WEEKS, 8_WEEKS, 12_WEEKS, HALF_SEASON, FULL_SEASON] }
+        length: { type: string, enum: [2_WEEKS, 4_WEEKS, 6_WEEKS, 8_WEEKS, 12_WEEKS, HALF_SEASON, FULL_SEASON] }
         weeks: { type: integer, description: "Weeks the length covers: 4, 6, 8, 12, 20 or 40." }
         label: { type: string, description: 'For display, e.g. "8 weeks" or "half season (20 weeks)".' }
         focus: { type: string, minLength: 3, maxLength: 500 }
@@ -2166,7 +2167,7 @@ components:
         start_date: { type: string, format: date, description: Within the last four weeks or the next year. }
         length:
           type: string
-          enum: [4_WEEKS, 6_WEEKS, 8_WEEKS, 12_WEEKS, HALF_SEASON, FULL_SEASON]
+          enum: [2_WEEKS, 4_WEEKS, 6_WEEKS, 8_WEEKS, 12_WEEKS, HALF_SEASON, FULL_SEASON]
           description: HALF_SEASON is 20 weeks and FULL_SEASON 40 weeks.
         sessions_per_week: { type: integer, minimum: 0, maximum: 7, description: "0 or omitted: the number of team training days, or 2." }
         focus: { type: string, minLength: 3, maxLength: 500 }

@@ -17,7 +17,8 @@ func TestCurriculumLengthForMapsWeeksToGeneratorOptions(t *testing.T) {
 		total int
 		label string
 	}{
-		{-3, "4_WEEKS", 4, "4 weeks"}, {0, "4_WEEKS", 4, "4 weeks"}, {1, "4_WEEKS", 4, "4 weeks"}, {4, "4_WEEKS", 4, "4 weeks"},
+		{-3, "4_WEEKS", 4, "4 weeks"}, {0, "4_WEEKS", 4, "4 weeks"}, {1, "2_WEEKS", 2, "2 weeks"}, {2, "2_WEEKS", 2, "2 weeks"},
+		{3, "4_WEEKS", 4, "4 weeks"}, {4, "4_WEEKS", 4, "4 weeks"},
 		{5, "6_WEEKS", 6, "6 weeks"}, {6, "6_WEEKS", 6, "6 weeks"},
 		{7, "8_WEEKS", 8, "8 weeks"}, {8, "8_WEEKS", 8, "8 weeks"}, {9, "8_WEEKS", 8, "8 weeks"},
 		{10, "12_WEEKS", 12, "12 weeks"}, {14, "12_WEEKS", 12, "12 weeks"},
