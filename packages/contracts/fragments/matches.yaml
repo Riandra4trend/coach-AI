@@ -1,0 +1,670 @@
+# Matches module: fixtures and results, team and player statistics, tagged events, coach
+# observations and AI match reviews. Merged into openapi.yaml by the orchestrator; shared
+# components (Org, Forbidden, Conflict, Error, Citation) are referenced by their names there.
+paths:
+  /api/v1/organizations/{org}/matches:
+    parameters: [{ $ref: "#/components/parameters/Org" }]
+    get:
+      tags: [matches]
+      summary: Fixtures and results for one team, newest kick-off first
+      description: Requires team:read and access to the team.
+      parameters:
+        - { name: team_id, in: query, required: true, schema: { type: string, format: uuid } }
+        - name: from
+          in: query
+          description: Inclusive lower bound. YYYY-MM-DD (a date in the organization's time zone) or RFC 3339.
+          schema: { type: string }
+        - name: to
+          in: query
+          description: Upper bound. A YYYY-MM-DD date includes that whole day; an RFC 3339 instant is exclusive.
+          schema: { type: string }
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/MatchStatus" } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 100 } }
+      responses:
+        "200":
+          description: Matches
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Match" } }
+        "400": { $ref: "#/components/responses/MatchBadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [matches]
+      summary: Record a fixture, or a played result
+      description: Requires match:write and access to the team. A COMPLETED match needs both scores and a kick-off that is not in the future; completing a match adds a reminder notification for the author.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MatchInput" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Match" }
+        "400": { $ref: "#/components/responses/MatchBadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/organizations/{org}/matches/{match}:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { $ref: "#/components/parameters/MatchId" }
+    get:
+      tags: [matches]
+      summary: One match with its player sheet, events, event summary, observations and latest AI review
+      responses:
+        "200":
+          description: Match detail
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MatchDetail" }
+        "400": { $ref: "#/components/responses/MatchBadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/MatchNotFound" }
+    patch:
+      tags: [matches]
+      summary: Edit a match (JSON merge patch, bound to its version)
+      description: |
+        Keys that are absent keep their value; an explicit null clears a statistic. The team
+        cannot change. Leaving COMPLETED is refused while a player sheet exists, and the team's
+        score cannot fall below the goals credited on the sheet.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MatchPatch" }
+      responses:
+        "200":
+          description: Updated; version is incremented
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Match" }
+        "400": { $ref: "#/components/responses/MatchBadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/MatchNotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+    delete:
+      tags: [matches]
+      summary: Delete a fixture entered by mistake
+      description: Refused with 409 when the match has player statistics, events, observations or reviews; set its status to CANCELLED instead.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version]
+              properties:
+                version: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema: { type: object, properties: { deleted: { type: boolean } } }
+        "400": { $ref: "#/components/responses/MatchBadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/MatchNotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/organizations/{org}/matches/{match}/player-stats:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { $ref: "#/components/parameters/MatchId" }
+    put:
+      tags: [matches]
+      summary: Replace the whole player statistics sheet in one transaction
+      description: |
+        Requires match:write. Bound to the match's stats_version (0 before the first save). Every
+        player must belong to the match's team, at most 11 starters, completed actions never exceed
+        attempts, and the goals on the sheet cannot exceed the team's score. A non-empty sheet
+        requires the match to be COMPLETED; items is required and an empty list clears the sheet.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [stats_version, items]
+              properties:
+                stats_version: { type: integer, minimum: 0 }
+                items:
+                  type: array
+                  maxItems: 60
+                  items: { $ref: "#/components/schemas/PlayerMatchStatInput" }
+      responses:
+        "200":
+          description: The saved sheet
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PlayerMatchStatSheet" }
+        "400": { $ref: "#/components/responses/MatchBadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/MatchNotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/organizations/{org}/matches/{match}/events:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { $ref: "#/components/parameters/MatchId" }
+    post:
+      tags: [matches]
+      summary: Tag one match event
+      description: Requires match:write. Allowed for a COMPLETED match, or a SCHEDULED match once it has kicked off (live tagging, 15-minute clock allowance); at most 600 events per match.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MatchEventInput" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MatchEvent" }
+        "400": { $ref: "#/components/responses/MatchBadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/MatchNotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/organizations/{org}/matches/{match}/events/{event}:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { $ref: "#/components/parameters/MatchId" }
+      - { $ref: "#/components/parameters/MatchEventId" }
+    delete:
+      tags: [matches]
+      summary: Remove a tagged event
+      responses:
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema: { type: object, properties: { deleted: { type: boolean } } }
+        "400": { $ref: "#/components/responses/MatchBadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/MatchNotFound" }
+
+  /api/v1/organizations/{org}/matches/{match}/event-summary:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { $ref: "#/components/parameters/MatchId" }
+    get:
+      tags: [matches]
+      summary: Event counts by type, by zone and by type x zone for one match
+      responses:
+        "200":
+          description: Summary
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MatchEventSummary" }
+        "400": { $ref: "#/components/responses/MatchBadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/MatchNotFound" }
+
+  /api/v1/organizations/{org}/matches/{match}/review:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { $ref: "#/components/parameters/MatchId" }
+    post:
+      tags: [matches]
+      summary: Generate and store an AI match review grounded in the stored match record
+      description: |
+        Requires match:write and ai:use; the match must be COMPLETED. The review uses only this
+        match, its team and player statistics, its events by type and zone, coach observations,
+        up to five earlier completed matches, training from the five weeks before, and up to four
+        knowledge excerpts. Gaps in the record are always listed in data_gaps; when only the result
+        is recorded, patterns is empty. Cited sources are reauthorized before storage. The body is
+        optional; an empty body means English and no question.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                language: { type: string, enum: [en, id], default: en }
+                question: { type: string, maxLength: 300, description: "Optional coach question the review should answer, e.g. \"Why do we keep losing the ball?\"" }
+      responses:
+        "201":
+          description: Stored review
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MatchReview" }
+        "400": { $ref: "#/components/responses/MatchBadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/MatchNotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/MatchAIBudget" }
+        "502": { $ref: "#/components/responses/MatchAIFailed" }
+        "503": { $ref: "#/components/responses/MatchAIUnavailable" }
+
+  /api/v1/organizations/{org}/matches/{match}/reviews:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { $ref: "#/components/parameters/MatchId" }
+    get:
+      tags: [matches]
+      summary: Stored AI reviews for a match, newest first
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
+      responses:
+        "200":
+          description: Reviews
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/MatchReview" } }
+        "400": { $ref: "#/components/responses/MatchBadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/MatchNotFound" }
+
+  /api/v1/organizations/{org}/observations:
+    parameters: [{ $ref: "#/components/parameters/Org" }]
+    get:
+      tags: [matches]
+      summary: Coach observations for a team, newest first
+      parameters:
+        - { name: team_id, in: query, required: true, schema: { type: string, format: uuid } }
+        - { name: match_id, in: query, schema: { type: string, format: uuid } }
+        - { name: player_id, in: query, schema: { type: string, format: uuid } }
+        - { name: training_id, in: query, schema: { type: string, format: uuid } }
+        - { name: category, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+      responses:
+        "200":
+          description: Observations
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/CoachObservation" } }
+        "400": { $ref: "#/components/responses/MatchBadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [matches]
+      summary: Record a coach observation
+      description: Requires match:write. A linked player, match or training session must belong to the same team.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CoachObservationInput" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CoachObservation" }
+        "400": { $ref: "#/components/responses/MatchBadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/organizations/{org}/observations/{observation}:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { $ref: "#/components/parameters/ObservationId" }
+    delete:
+      tags: [matches]
+      summary: Delete an observation (its author with match:write, or staff with team:write)
+      responses:
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema: { type: object, properties: { deleted: { type: boolean } } }
+        "400": { $ref: "#/components/responses/MatchBadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/MatchNotFound" }
+
+components:
+  parameters:
+    MatchId:
+      name: match
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    MatchEventId:
+      name: event
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    ObservationId:
+      name: observation
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+  responses:
+    MatchBadRequest:
+      description: The request failed validation; the message says what to fix
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    MatchNotFound:
+      description: No such record in this organization
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    MatchAIUnavailable:
+      description: GEMINI_API_KEY is not configured on this server
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    MatchAIBudget:
+      description: The organization's daily AI request budget is spent
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    MatchAIFailed:
+      description: The model failed or its review did not pass validation; the message is safe to show
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    MatchStatus:
+      type: string
+      enum: [SCHEDULED, COMPLETED, CANCELLED, POSTPONED]
+    MatchType:
+      type: string
+      enum: [LEAGUE, CUP, FRIENDLY, TOURNAMENT, INTERNAL]
+    MatchVenue:
+      type: string
+      description: Empty when not recorded.
+      enum: ["", HOME, AWAY, NEUTRAL]
+    MatchEventType:
+      type: string
+      description: |
+        _CONCEDED and _AGAINST types are the opponent's actions. FOUL is a foul our team
+        committed; FOUL_WON one committed against us.
+      enum: [GOAL, GOAL_CONCEDED, SHOT, SHOT_CONCEDED, CHANCE_CREATED, CHANCE_CONCEDED, TURNOVER, RECOVERY, PRESS_WIN,
+        FOUL, FOUL_WON, CARD_YELLOW, CARD_RED, SUBSTITUTION, INJURY, SET_PIECE_FOR, SET_PIECE_AGAINST, NOTE]
+    MatchZone:
+      type: string
+      description: |
+        3x3 grid seen from our own goal: DEF is our defensive third, MID the middle third, ATT the
+        opponent's third; LEFT and RIGHT as our players attack. Empty when not recorded.
+      enum: ["", DEF_LEFT, DEF_CENTRE, DEF_RIGHT, MID_LEFT, MID_CENTRE, MID_RIGHT, ATT_LEFT, ATT_CENTRE, ATT_RIGHT]
+    MatchPeriod:
+      type: string
+      description: Empty when not recorded.
+      enum: ["", FIRST_HALF, SECOND_HALF, EXTRA_TIME_FIRST, EXTRA_TIME_SECOND]
+    PressingMetrics:
+      type: object
+      description: Optional pressing counts. Absent keys were not recorded.
+      additionalProperties: false
+      properties:
+        high_regains: { type: integer, minimum: 0, maximum: 10000, description: Ball regains in the opponent's third }
+        counterpress_regains: { type: integer, minimum: 0, maximum: 10000, description: Regains within five seconds of losing the ball }
+        ppda: { type: number, minimum: 0, maximum: 100, description: Opponent passes allowed per defensive action }
+    MatchFields:
+      type: object
+      description: |
+        Team statistics are nullable: null means not recorded. shots_on_target <= shots and
+        passes_completed <= passes; a completed count requires its attempts.
+      properties:
+        opponent: { type: string, minLength: 1, maxLength: 160 }
+        competition: { type: string, maxLength: 120 }
+        match_type: { $ref: "#/components/schemas/MatchType" }
+        venue: { $ref: "#/components/schemas/MatchVenue" }
+        starts_at: { type: string, format: date-time, description: RFC 3339 kick-off with an explicit offset }
+        location: { type: string, maxLength: 200 }
+        status: { $ref: "#/components/schemas/MatchStatus" }
+        score_for: { type: [integer, "null"], minimum: 0, maximum: 99, description: Required for COMPLETED; must be null for SCHEDULED and POSTPONED }
+        score_against: { type: [integer, "null"], minimum: 0, maximum: 99 }
+        formation: { type: string, maxLength: 40 }
+        possession: { type: [number, "null"], minimum: 0, maximum: 100, description: "Percentage, stored to one decimal" }
+        shots: { type: [integer, "null"], minimum: 0 }
+        shots_on_target: { type: [integer, "null"], minimum: 0 }
+        xg: { type: [number, "null"], minimum: 0, maximum: 20, description: Stored to two decimals }
+        passes: { type: [integer, "null"], minimum: 0 }
+        passes_completed: { type: [integer, "null"], minimum: 0 }
+        progressive_passes: { type: [integer, "null"], minimum: 0 }
+        final_third_entries: { type: [integer, "null"], minimum: 0 }
+        turnovers: { type: [integer, "null"], minimum: 0 }
+        recoveries: { type: [integer, "null"], minimum: 0 }
+        duels_won: { type: [integer, "null"], minimum: 0 }
+        pressing_metrics: { $ref: "#/components/schemas/PressingMetrics" }
+        notes: { type: string, maxLength: 4000 }
+        video_url: { type: string, maxLength: 500, description: "Empty, or an https:// link" }
+    MatchInput:
+      allOf:
+        - { $ref: "#/components/schemas/MatchFields" }
+        - type: object
+          required: [team_id, opponent, starts_at]
+          properties:
+            team_id: { type: string, format: uuid }
+    MatchPatch:
+      allOf:
+        - { $ref: "#/components/schemas/MatchFields" }
+        - type: object
+          required: [version]
+          properties:
+            version: { type: integer, minimum: 1 }
+    Match:
+      allOf:
+        - { $ref: "#/components/schemas/MatchFields" }
+        - type: object
+          properties:
+            id: { type: string, format: uuid }
+            organization_id: { type: string, format: uuid }
+            team_id: { type: string, format: uuid }
+            result: { type: [string, "null"], enum: [WIN, DRAW, LOSS, null], description: Derived for COMPLETED matches with both scores }
+            version: { type: integer, description: Send back on PATCH and DELETE }
+            stats_version: { type: integer, description: Send back on PUT player-stats; 0 before the first sheet }
+            player_stat_count: { type: integer }
+            event_count: { type: integer }
+            observation_count: { type: integer }
+            review_count: { type: integer }
+            created_at: { type: string, format: date-time }
+            updated_at: { type: string, format: date-time }
+    PlayerMatchStatInput:
+      type: object
+      required: [player_id, minutes]
+      description: Optional counts are null when not recorded. Completed actions never exceed their attempts.
+      properties:
+        player_id: { type: string, format: uuid }
+        started: { type: boolean, default: false }
+        minutes: { type: integer, minimum: 0, maximum: 150 }
+        goals: { type: integer, minimum: 0, maximum: 20, default: 0 }
+        assists: { type: integer, minimum: 0, maximum: 20, default: 0 }
+        shots: { type: [integer, "null"], minimum: 0, maximum: 100 }
+        shots_on_target: { type: [integer, "null"], minimum: 0, maximum: 100 }
+        passes: { type: [integer, "null"], minimum: 0, maximum: 1000 }
+        passes_completed: { type: [integer, "null"], minimum: 0, maximum: 1000 }
+        progressive_passes: { type: [integer, "null"], minimum: 0, maximum: 1000 }
+        dribbles: { type: [integer, "null"], minimum: 0, maximum: 200 }
+        successful_dribbles: { type: [integer, "null"], minimum: 0, maximum: 200 }
+        duels: { type: [integer, "null"], minimum: 0, maximum: 300 }
+        duels_won: { type: [integer, "null"], minimum: 0, maximum: 300 }
+        recoveries: { type: [integer, "null"], minimum: 0, maximum: 300 }
+        interceptions: { type: [integer, "null"], minimum: 0, maximum: 300 }
+        tackles: { type: [integer, "null"], minimum: 0, maximum: 300 }
+        turnovers: { type: [integer, "null"], minimum: 0, maximum: 300 }
+    PlayerMatchStat:
+      allOf:
+        - { $ref: "#/components/schemas/PlayerMatchStatInput" }
+        - type: object
+          properties:
+            first_name: { type: string }
+            last_name: { type: string }
+            shirt_number: { type: [integer, "null"] }
+            position: { type: string }
+    PlayerMatchStatSheet:
+      type: object
+      properties:
+        match_id: { type: string, format: uuid }
+        stats_version: { type: integer }
+        items: { type: array, items: { $ref: "#/components/schemas/PlayerMatchStat" } }
+    MatchEventInput:
+      type: object
+      required: [minute, event_type]
+      properties:
+        minute: { type: integer, minimum: 0, maximum: 150 }
+        period: { $ref: "#/components/schemas/MatchPeriod" }
+        event_type: { $ref: "#/components/schemas/MatchEventType" }
+        zone: { $ref: "#/components/schemas/MatchZone" }
+        player_id: { type: string, description: "Empty, or a player of the match's team" }
+        note: { type: string, maxLength: 280 }
+    MatchEvent:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        match_id: { type: string, format: uuid }
+        minute: { type: integer }
+        period: { $ref: "#/components/schemas/MatchPeriod" }
+        event_type: { $ref: "#/components/schemas/MatchEventType" }
+        zone: { $ref: "#/components/schemas/MatchZone" }
+        player_id: { type: [string, "null"], format: uuid }
+        player_name: { type: [string, "null"] }
+        note: { type: string }
+        created_at: { type: string, format: date-time }
+    MatchEventSummary:
+      type: object
+      description: Events without a zone count toward total and by_type and are reported as unzoned, never placed in a cell.
+      properties:
+        match_id: { type: string, format: uuid }
+        total: { type: integer }
+        unzoned: { type: integer }
+        by_type:
+          type: array
+          items:
+            type: object
+            properties:
+              event_type: { type: string }
+              count: { type: integer }
+        by_zone:
+          type: array
+          items:
+            type: object
+            properties:
+              zone: { $ref: "#/components/schemas/MatchZone" }
+              count: { type: integer }
+        cells:
+          type: array
+          description: Sorted by count, highest first
+          items:
+            type: object
+            properties:
+              event_type: { type: string }
+              zone: { $ref: "#/components/schemas/MatchZone" }
+              count: { type: integer }
+    MatchDetail:
+      allOf:
+        - { $ref: "#/components/schemas/Match" }
+        - type: object
+          properties:
+            player_stats: { type: array, items: { $ref: "#/components/schemas/PlayerMatchStat" } }
+            events: { type: array, items: { $ref: "#/components/schemas/MatchEvent" } }
+            event_summary: { $ref: "#/components/schemas/MatchEventSummary" }
+            observations: { type: array, items: { $ref: "#/components/schemas/CoachObservation" } }
+            latest_review:
+              oneOf:
+                - { $ref: "#/components/schemas/MatchReview" }
+                - { type: "null" }
+    CoachObservationInput:
+      type: object
+      required: [team_id, category, observation]
+      properties:
+        team_id: { type: string, format: uuid }
+        player_id: { type: string, description: Empty or a player of the team }
+        match_id: { type: string, description: Empty or a match of the team }
+        training_id: { type: string, description: Empty or a training session of the team }
+        category: { type: string, enum: [TECHNICAL, TACTICAL, PHYSICAL, PSYCHOLOGICAL, SOCIAL, GENERAL] }
+        observation: { type: string, minLength: 3, maxLength: 2000 }
+        severity: { type: string, enum: [LOW, NORMAL, HIGH], default: NORMAL }
+        tags:
+          type: array
+          maxItems: 12
+          description: Normalised to lower case with underscores ("Build up" becomes build_up) and de-duplicated
+          items: { type: string, maxLength: 40 }
+    CoachObservation:
+      type: object
+      description: The coach's own statement, never model output. Older records may carry a category outside the input enum.
+      properties:
+        id: { type: string, format: uuid }
+        team_id: { type: string, format: uuid }
+        player_id: { type: [string, "null"], format: uuid }
+        player_name: { type: [string, "null"] }
+        match_id: { type: [string, "null"], format: uuid }
+        match_opponent: { type: [string, "null"] }
+        match_starts_at: { type: [string, "null"], format: date-time }
+        training_id: { type: [string, "null"], format: uuid }
+        training_title: { type: [string, "null"] }
+        category: { type: string }
+        observation: { type: string }
+        severity: { type: string, enum: [LOW, NORMAL, HIGH] }
+        tags: { type: array, items: { type: string } }
+        created_by: { type: string, format: uuid }
+        author_name: { type: string }
+        created_at: { type: string, format: date-time }
+        can_delete: { type: boolean, description: Whether the current user may delete it }
+    MatchReviewContent:
+      type: object
+      required: [summary, strengths, patterns, development_areas, recommended_training_focus, data_gaps, source_ids]
+      properties:
+        summary: { type: string }
+        strengths: { type: array, items: { type: string } }
+        patterns:
+          type: array
+          items:
+            type: object
+            required: [finding, evidence, confidence]
+            properties:
+              finding: { type: string }
+              evidence: { type: array, minItems: 1, items: { type: string } }
+              confidence: { type: string, enum: [LOW, MEDIUM, HIGH] }
+        development_areas: { type: array, items: { type: string } }
+        recommended_training_focus:
+          type: array
+          items:
+            type: object
+            required: [objective, why]
+            properties:
+              objective: { type: string }
+              why: { type: string }
+        data_gaps: { type: array, items: { type: string }, description: "Computed gaps from the stored record first, then the model's" }
+        source_ids: { type: array, items: { type: string, format: uuid } }
+    MatchReviewInputs:
+      type: object
+      description: What the review was grounded in.
+      properties:
+        language: { type: string, enum: [en, id] }
+        question: { type: string }
+        match_version: { type: integer }
+        stats_version: { type: integer }
+        team_stats_recorded: { type: integer }
+        player_stat_lines: { type: integer }
+        events: { type: integer }
+        zoned_events: { type: integer }
+        match_observations: { type: integer }
+        team_observations: { type: integer }
+        previous_matches: { type: integer }
+        training_sessions: { type: integer }
+        knowledge_excerpts: { type: integer }
+        knowledge_query: { type: string }
+        sparse: { type: boolean, description: "Only the result was recorded, so no patterns were drawn" }
+    MatchReview:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        match_id: { type: string, format: uuid }
+        content: { $ref: "#/components/schemas/MatchReviewContent" }
+        citations:
+          type: array
+          description: Cited excerpts still readable now; deleted or superseded documents drop out
+          items: { $ref: "#/components/schemas/Citation" }
+        inputs: { $ref: "#/components/schemas/MatchReviewInputs" }
+        model: { type: string }
+        stale: { type: boolean, description: "The match, its sheet, events or linked observations changed after this review" }
+        created_by: { type: string, format: uuid }
+        author_name: { type: string }
+        created_at: { type: string, format: date-time }
