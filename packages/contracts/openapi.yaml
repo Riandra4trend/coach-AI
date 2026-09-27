@@ -1,0 +1,3034 @@
+openapi: 3.1.0
+info:
+  title: Football Coach AI API
+  version: "1.0.0"
+  description: |
+    Coaching workspace API. Every organization route checks membership and a resource
+    permission; a path identifier is never authorization on its own.
+
+    Authentication uses a server-managed opaque session in an HttpOnly cookie
+    (`coach_session`) plus a readable CSRF cookie (`coach_csrf`). State-changing requests
+    must send the CSRF value in `X-CSRF-Token` and originate from the configured origin.
+servers:
+  - url: /
+tags:
+  - name: auth
+  - name: organizations
+  - name: teams
+  - name: players
+  - name: training
+  - name: calendar
+  - name: knowledge
+  - name: assistant
+  - name: integrations
+  - name: curriculum
+  - name: matches
+  - name: analytics
+
+paths:
+  /api/v1/status:
+    get:
+      tags: [auth]
+      summary: Public capability report for the sign-in screen
+      security: []
+      responses:
+        "200":
+          description: Which providers this deployment has configured
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  capabilities: { $ref: "#/components/schemas/Capabilities" }
+  /auth/google:
+    get:
+      tags: [auth]
+      summary: Start Google OpenID Connect sign-in
+      security: []
+      responses:
+        "303": { description: Redirect to Google }
+  /auth/google/callback:
+    get:
+      tags: [auth]
+      summary: Complete sign-in and create a session
+      security: []
+      parameters:
+        - { name: code, in: query, schema: { type: string } }
+        - { name: state, in: query, schema: { type: string } }
+      responses:
+        "303": { description: Redirect back to the application }
+  /auth/dev:
+    post:
+      tags: [auth]
+      summary: Development-only local identity
+      description: Available only when APP_ENV=development and DEV_AUTH=true. Not a verified Google account.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, name]
+              properties:
+                email: { type: string, format: email }
+                name: { type: string }
+      responses:
+        "200": { description: Session created }
+        "404": { description: Disabled on this deployment }
+  /auth/logout:
+    post:
+      tags: [auth]
+      summary: Revoke the current session
+      responses:
+        "200": { description: Session revoked }
+  /auth/google-calendar/callback:
+    get:
+      tags: [integrations]
+      summary: Complete the separate Google Calendar authorization
+      responses:
+        "303": { description: Redirect to the integrations page }
+
+  /api/v1/me:
+    get:
+      tags: [auth]
+      summary: Current user, organizations and capabilities
+      responses:
+        "200":
+          description: Identity
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Identity" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/v1/organizations:
+    get:
+      tags: [organizations]
+      summary: Organizations the signed-in user belongs to
+      responses:
+        "200":
+          description: Memberships
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Organization" } }
+    post:
+      tags: [organizations]
+      summary: Create an organization and become its owner
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, timezone]
+              properties:
+                name: { type: string, maxLength: 120 }
+                timezone: { type: string, description: IANA time zone }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Organization" }
+
+  /api/v1/organizations/{org}/teams:
+    parameters: [{ $ref: "#/components/parameters/Org" }]
+    get:
+      tags: [teams]
+      summary: Teams the caller may see in this organization
+      responses:
+        "200":
+          description: Teams
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Team" } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [teams]
+      summary: Create a team
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TeamInput" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Team" }
+
+  /api/v1/organizations/{org}/teams/{team}:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { $ref: "#/components/parameters/Team" }
+    get:
+      tags: [teams]
+      summary: One team
+      responses:
+        "200":
+          description: Team
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Team" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    patch:
+      tags: [teams]
+      summary: Update a team profile
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TeamInput" }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Team" }
+
+  /api/v1/organizations/{org}/teams/{team}/players:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { $ref: "#/components/parameters/Team" }
+    get:
+      tags: [players]
+      summary: Squad for a team
+      responses:
+        "200":
+          description: Players
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Player" } }
+    post:
+      tags: [players]
+      summary: Add a player
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PlayerInput" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Player" }
+
+  /api/v1/organizations/{org}/players/{player}:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { name: player, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [players]
+      summary: One player
+      responses:
+        "200":
+          description: Player
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Player" }
+    patch:
+      tags: [players]
+      summary: Update a player
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PlayerInput" }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Player" }
+
+  /api/v1/organizations/{org}/dashboard:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { name: team_id, in: query, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [teams]
+      summary: Counts, upcoming events, recent plans and training focus for one team
+      responses:
+        "200":
+          description: Dashboard
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  teams: { type: integer }
+                  players: { type: integer }
+                  training_sessions: { type: integer }
+                  pending_approval: { type: integer }
+                  upcoming_events: { type: array, items: { $ref: "#/components/schemas/CalendarEvent" } }
+                  recent_training: { type: array, items: { $ref: "#/components/schemas/Training" } }
+                  training_focus:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        objective: { type: string }
+                        sessions: { type: integer }
+
+  /api/v1/organizations/{org}/training:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { name: team_id, in: query, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [training]
+      summary: Training library for a team
+      responses:
+        "200":
+          description: Sessions
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Training" } }
+
+  /api/v1/organizations/{org}/training/drafts:
+    parameters: [{ $ref: "#/components/parameters/Org" }]
+    post:
+      tags: [training]
+      summary: Save a coach-created draft
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [team_id, plan]
+              properties:
+                team_id: { type: string, format: uuid }
+                plan: { $ref: "#/components/schemas/TrainingPlan" }
+      responses:
+        "201":
+          description: Draft created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Training" }
+        "422": { $ref: "#/components/responses/PlanRejected" }
+
+  /api/v1/organizations/{org}/training/{session}:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { $ref: "#/components/parameters/Session" }
+    get:
+      tags: [training]
+      summary: One session with feedback and citations
+      responses:
+        "200":
+          description: Session
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/Training" }
+                  - type: object
+                    properties:
+                      citations: { type: array, items: { $ref: "#/components/schemas/Citation" } }
+    patch:
+      tags: [training]
+      summary: Replace the plan; the session returns to DRAFT
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [plan, version]
+              properties:
+                plan: { $ref: "#/components/schemas/TrainingPlan" }
+                version: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Training" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/PlanRejected" }
+
+  /api/v1/organizations/{org}/training/{session}/approve:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { $ref: "#/components/parameters/Session" }
+    post:
+      tags: [training]
+      summary: Coach approval, bound to the reviewed version
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version]
+              properties:
+                version: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: Approved
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Training" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/organizations/{org}/training/{session}/feedback:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { $ref: "#/components/parameters/Session" }
+    post:
+      tags: [training]
+      summary: Record what actually happened; completes the session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [attendance, actual_duration, rpe, objective_achieved]
+              properties:
+                attendance: { type: integer, minimum: 0, maximum: 100 }
+                actual_duration: { type: integer, minimum: 1, maximum: 600 }
+                rpe: { type: integer, minimum: 1, maximum: 10 }
+                objective_achieved: { type: boolean }
+                notes: { type: string }
+      responses:
+        "201": { description: Feedback stored }
+
+  /api/v1/organizations/{org}/conversations:
+    parameters: [{ $ref: "#/components/parameters/Org" }]
+    get:
+      tags: [assistant]
+      summary: Conversations for a team
+      parameters: [{ name: team_id, in: query, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "200":
+          description: Conversations
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Conversation" } }
+    post:
+      tags: [assistant]
+      summary: Start a conversation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [team_id]
+              properties:
+                team_id: { type: string, format: uuid }
+                title: { type: string }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Conversation" }
+
+  /api/v1/organizations/{org}/conversations/{conversation}/messages:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { name: conversation, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [assistant]
+      summary: Conversation history
+      description: >-
+        The newest 200 messages at most, in conversation order, oldest first: each coach
+        message comes before the assistant's answer to it.
+      responses:
+        "200":
+          description: Messages
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Message" } }
+    post:
+      tags: [assistant]
+      summary: Ask the assistant; responds as a server-sent event stream
+      description: |
+        Events, in order: `context` (team, intents, retrieved sources, tools used; sent again
+        after each tool round), repeated `text` chunks, an optional `proposal` carrying a
+        saved training draft, an optional `curriculum_suggestion`, then `done`
+        (`{"message_id": "...", "training_id"?: "..."}`). A recoverable failure is reported
+        as `error` (`{"error": "..."}`) and ends the stream.
+
+        `text` chunks (`{"text": "..."}`) together form a Markdown answer. Knowledge is cited
+        with markers such as `[source:<source_id>]` placed after the claim; answers stored
+        earlier may use `[source_id: <id>]`, `[source_id=<id>]`, `(source_id: <id>)`,
+        `source_id=<id>` or several ids in one bracket. An answer that reached the output
+        limit ends with a note saying so.
+
+        `curriculum_suggestion` (a `CurriculumSuggestion`) is sent, after the answer is
+        stored, when the coach asked for a plan spanning several weeks, months or a season.
+        The answer then only states the evidence and focus; the client drafts the curriculum
+        by posting the suggestion's `length`, `focus`, `start_date`, `sessions_per_week` and
+        `notes` (with `team_id` and a `title`) to `/curricula/generate`, and links the draft
+        with `POST .../messages/{message}/curriculum`. The same object is stored as
+        `metadata.curriculum_suggestion` on the answer.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [message]
+              properties:
+                message: { type: string, maxLength: 4000 }
+      responses:
+        "200":
+          description: Event stream
+          content:
+            text/event-stream:
+              schema: { type: string }
+        "429": { description: Daily organization AI budget reached }
+        "503": { description: Gemini is not configured on this server }
+
+  /api/v1/organizations/{org}/conversations/{conversation}/messages/{message}/curriculum:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { name: conversation, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: message, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [assistant]
+      summary: Link the curriculum drafted from an answer's curriculum suggestion to that answer
+      description: >-
+        Requires ai:use, training:write (the rights that drafting the curriculum takes) and
+        access to the conversation's team. Stores `curriculum_id` in the answer's metadata;
+        linking again replaces it. Every link is recorded in the audit log. The message must be an assistant answer
+        in this conversation that carries `metadata.curriculum_suggestion`, and the curriculum
+        must belong to this organization and to the conversation's team.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [curriculum_id]
+              properties:
+                curriculum_id: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Linked
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message_id, curriculum_id]
+                properties:
+                  message_id: { type: string, format: uuid }
+                  curriculum_id: { type: string, format: uuid }
+        "400":
+          description: The conversation, message or curriculum identifier is not a valid id
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404":
+          description: The conversation, the message in it, or the curriculum does not exist in this organization
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The message is not an assistant answer with a curriculum suggestion, or the curriculum belongs to another team
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /api/v1/organizations/{org}/knowledge/documents:
+    parameters: [{ $ref: "#/components/parameters/Org" }]
+    get:
+      tags: [knowledge]
+      summary: Documents visible to this organization, including the global library
+      responses:
+        "200":
+          description: Documents
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Document" } }
+                  indexing_available: { type: boolean }
+    post:
+      tags: [knowledge]
+      summary: Upload a document for extraction, embedding and indexing
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+                title: { type: string }
+                source: { type: string }
+      responses:
+        "202":
+          description: Stored and queued
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Document" }
+        "415": { description: Unsupported or malformed file }
+
+  /api/v1/organizations/{org}/knowledge/documents/{document}:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { name: document, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [knowledge]
+      summary: Document with its indexed chunks
+      responses:
+        "200":
+          description: Document
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Document" }
+    delete:
+      tags: [knowledge]
+      summary: Remove a document, its chunks and its vectors
+      responses:
+        "200": { description: Deleted }
+        "403": { description: Global library documents are platform-managed }
+
+  /api/v1/organizations/{org}/knowledge/documents/{document}/reindex:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { name: document, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [knowledge]
+      summary: Re-extract and re-embed into a new index version
+      responses:
+        "202": { description: Queued }
+        "403": { description: Global library documents are platform-managed and cannot be re-indexed by an organization }
+
+  /api/v1/organizations/{org}/knowledge/search:
+    parameters: [{ $ref: "#/components/parameters/Org" }]
+    post:
+      tags: [knowledge]
+      summary: Hybrid retrieval over authorized documents
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [query]
+              properties:
+                query: { type: string, maxLength: 500 }
+      responses:
+        "200":
+          description: Authorized excerpts
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Citation" } }
+                  mode: { type: string, enum: [hybrid, keyword, none] }
+
+  /api/v1/organizations/{org}/calendar/events:
+    parameters: [{ $ref: "#/components/parameters/Org" }]
+    get:
+      tags: [calendar]
+      summary: Events in a date range
+      parameters:
+        - { name: from, in: query, required: true, schema: { type: string, format: date-time } }
+        - { name: to, in: query, required: true, schema: { type: string, format: date-time } }
+        - { name: team_id, in: query, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Events
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/CalendarEvent" } }
+    post:
+      tags: [calendar]
+      summary: Schedule an event; only approved plans may be linked
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CalendarEventInput" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CalendarEvent" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/organizations/{org}/calendar/events/{event}:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { name: event, in: path, required: true, schema: { type: string, format: uuid } }
+    patch:
+      tags: [calendar]
+      summary: Reschedule or edit an event
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - { $ref: "#/components/schemas/CalendarEventInput" }
+                - type: object
+                  required: [version]
+                  properties:
+                    version: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CalendarEvent" }
+        "409": { $ref: "#/components/responses/Conflict" }
+    delete:
+      tags: [calendar]
+      summary: Cancel an event; requires explicit confirmation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version, confirmed]
+              properties:
+                version: { type: integer, minimum: 1 }
+                confirmed: { type: boolean, enum: [true] }
+      responses:
+        "200":
+          description: Cancelled
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CalendarEvent" }
+
+  /api/v1/organizations/{org}/integrations/google-calendar:
+    parameters: [{ $ref: "#/components/parameters/Org" }]
+    get:
+      tags: [integrations]
+      summary: Connection state for the signed-in coach
+      responses:
+        "200":
+          description: Connection
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CalendarConnection" }
+    patch:
+      tags: [integrations]
+      summary: Choose the destination calendar
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [calendar_id]
+              properties:
+                calendar_id: { type: string }
+      responses:
+        "200": { description: Destination updated }
+    delete:
+      tags: [integrations]
+      summary: Delete stored tokens and event links
+      responses:
+        "200": { description: Disconnected }
+
+  /api/v1/organizations/{org}/integrations/google-calendar/connect:
+    parameters: [{ $ref: "#/components/parameters/Org" }]
+    post:
+      tags: [integrations]
+      summary: Begin the separate Google Calendar authorization
+      responses:
+        "200":
+          description: Authorization URL
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  url: { type: string, format: uri }
+        "503": { description: Google Calendar is not configured on this server }
+
+  /api/v1/organizations/{org}/integrations/google-calendar/calendars:
+    parameters: [{ $ref: "#/components/parameters/Org" }]
+    get:
+      tags: [integrations]
+      summary: Calendars the connected account can write to
+      responses:
+        "200":
+          description: Calendars
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        summary: { type: string }
+                        primary: { type: boolean }
+                  account:
+                    type: string
+                    description: The id of the connected account's primary calendar, which Google sets to the account's email address. May be empty.
+
+  /api/v1/organizations/{org}/integrations/google-calendar/sync:
+    parameters: [{ $ref: "#/components/parameters/Org" }]
+    post:
+      tags: [integrations]
+      summary: Queue an export of current events
+      responses:
+        "200":
+          description: Queued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  queued: { type: boolean }
+                  events: { type: integer }
+  # --- curriculum ---
+  /api/v1/organizations/{org}/curricula:
+    parameters: [{ $ref: "#/components/parameters/Org" }]
+    get:
+      tags: [curriculum]
+      summary: Curricula for one team, active first
+      description: Requires team:read and access to the team.
+      parameters:
+        - { name: team_id, in: query, required: true, schema: { type: string, format: uuid } }
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/CurriculumStatus" } }
+      responses:
+        "200":
+          description: Curricula
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Curriculum" } }
+        "400": { $ref: "#/components/responses/CurriculumBadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [curriculum]
+      summary: Create a coach-authored curriculum (DRAFT, COACH_CREATED)
+      description: >-
+        Requires training:write and access to the team. Blocks follow each other in array order,
+        sit inside the curriculum's dates and do not overlap; gaps are allowed. sessions_per_week
+        defaults to the number of team training days, or 2.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CurriculumCreate" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CurriculumDetail" }
+        "400": { $ref: "#/components/responses/CurriculumBadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/organizations/{org}/curricula/generate:
+    parameters: [{ $ref: "#/components/parameters/Org" }]
+    post:
+      tags: [curriculum]
+      summary: Draft a curriculum with the assistant (DRAFT, AI_GENERATED)
+      description: >-
+        Requires training:write and ai:use. The assistant reads the team profile, squad, recent
+        training and feedback, results, fixtures inside the window and the knowledge library, and
+        must follow age-appropriate rules. The server computes all dates from start_date, validates
+        the structure (weekly blocks for 4-12 weeks; 2-4 week blocks for a season, 5-10 blocks for
+        HALF_SEASON and 10-14 for FULL_SEASON), and stores only sources that were retrieved and are
+        still readable. Up to two model calls; nothing is stored unless a draft passes validation.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CurriculumGenerateRequest" }
+      responses:
+        "201":
+          description: Draft stored; warnings explain any repair or missing grounding
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CurriculumGenerated" }
+        "400": { $ref: "#/components/responses/CurriculumBadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/CurriculumAIBudget" }
+        "502": { $ref: "#/components/responses/CurriculumAIFailed" }
+        "503": { $ref: "#/components/responses/CurriculumAIUnconfigured" }
+
+  /api/v1/organizations/{org}/curricula/{curriculum}:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { name: curriculum, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [curriculum]
+      summary: One curriculum with blocks, linked sessions and citations
+      description: Requires team:read and access to the curriculum's team.
+      responses:
+        "200":
+          description: Curriculum
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CurriculumDetail" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/CurriculumNotFound" }
+    patch:
+      tags: [curriculum]
+      summary: Edit a curriculum, optimistic on version
+      description: >-
+        Requires training:write. Omitted fields are unchanged. When blocks is sent it replaces the
+        list: items with an id keep that block (and its linked sessions), items without one are new,
+        and missing blocks are removed. DRAFT: everything may change. ACTIVE: text edits need
+        training:write; adding, removing or reordering blocks and changing any dates need
+        training:approve, and a block with SCHEDULED or COMPLETED sessions keeps its dates. A block
+        with SCHEDULED or COMPLETED sessions can never be removed. COMPLETED and ARCHIVED curricula
+        are read-only. Every edit increments version.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CurriculumPatch" }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CurriculumDetail" }
+        "400": { $ref: "#/components/responses/CurriculumBadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/CurriculumNotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/organizations/{org}/curricula/{curriculum}/approve:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { name: curriculum, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [curriculum]
+      summary: Coach approval (DRAFT to ACTIVE), bound to the reviewed version
+      description: >-
+        Requires training:approve. The curriculum needs at least one block and must not have ended.
+        Only one ACTIVE curriculum per team may cover a date.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CurriculumVersion" }
+      responses:
+        "200":
+          description: Approved
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CurriculumDetail" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/organizations/{org}/curricula/{curriculum}/complete:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { name: curriculum, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [curriculum]
+      summary: Mark an ACTIVE curriculum COMPLETED
+      description: Requires training:approve.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CurriculumVersion" }
+      responses:
+        "200":
+          description: Completed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CurriculumDetail" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/organizations/{org}/curricula/{curriculum}/archive:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { name: curriculum, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [curriculum]
+      summary: Archive a curriculum; requires explicit confirmation
+      description: Requires training:write for a DRAFT and training:approve for an ACTIVE or COMPLETED curriculum. Linked sessions stay in the training library.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version, confirmed]
+              properties:
+                version: { type: integer, minimum: 1 }
+                confirmed: { type: boolean, enum: [true] }
+      responses:
+        "200":
+          description: Archived
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CurriculumDetail" }
+        "400": { $ref: "#/components/responses/CurriculumBadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/organizations/{org}/curricula/{curriculum}/blocks/{block}/sessions:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { name: curriculum, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: block, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [curriculum]
+      summary: Link an existing training session of the same team to a block
+      description: >-
+        Requires training:write. The curriculum must be DRAFT or ACTIVE; the session must belong to
+        the curriculum's team, must not be CANCELLED or ARCHIVED, and can be part of only one block.
+        A session held by another DRAFT or ACTIVE curriculum is a 409 (unlink it there first). A
+        session held by a COMPLETED or ARCHIVED curriculum is released from it (audited on that
+        curriculum as curriculum.session_released) unless the session is SCHEDULED or COMPLETED,
+        which stays in that curriculum's history (409). An outline holds at most one live (not cancelled or archived)
+        session, the same rule the draft endpoint follows; linking to an occupied outline is a 409.
+        Linking does not change the curriculum's version.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [training_id]
+              properties:
+                training_id: { type: string, format: uuid }
+                outline_index: { type: [integer, "null"], minimum: 0, description: Position of the outline in the block that this session delivers. }
+      responses:
+        "201":
+          description: Linked
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CurriculumLinkedSession" }
+        "400": { $ref: "#/components/responses/CurriculumBadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/CurriculumNotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/organizations/{org}/curricula/{curriculum}/blocks/{block}/sessions/{training}:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { name: curriculum, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: block, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: training, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      tags: [curriculum]
+      summary: Unlink a session from a block; the session stays in the training library
+      description: Requires training:write. COMPLETED sessions stay linked as history.
+      responses:
+        "200":
+          description: Unlinked
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [training_id, block_id, unlinked]
+                properties:
+                  training_id: { type: string, format: uuid }
+                  block_id: { type: string, format: uuid }
+                  unlinked: { type: boolean, enum: [true] }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/CurriculumNotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/organizations/{org}/curricula/{curriculum}/blocks/{block}/outlines/{outline}/draft:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { name: curriculum, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: block, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: outline, in: path, required: true, description: Zero-based position of the outline in the block, schema: { type: integer, minimum: 0 } }
+    post:
+      tags: [curriculum]
+      summary: Draft a training session for one outline with the assistant and link it
+      description: >-
+        Requires training:write and ai:use. The plan must last the team's session length, plan for
+        the available squad and use the outline's training load; it is validated like every training
+        plan and stored as an AI_GENERATED DRAFT that the coach approves on the Training page.
+        Equipment beyond recorded inventory is returned as warnings. Refused with 409 when the
+        outline already has a live session.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                notes: { type: string, maxLength: 1000, description: Extra instructions from the coach for this session. }
+      responses:
+        "201":
+          description: Drafted and linked
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CurriculumDraftSession" }
+        "400": { $ref: "#/components/responses/CurriculumBadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/CurriculumNotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/CurriculumAIBudget" }
+        "502": { $ref: "#/components/responses/CurriculumAIFailed" }
+        "503": { $ref: "#/components/responses/CurriculumAIUnconfigured" }
+
+  /api/v1/organizations/{org}/curricula/{curriculum}/schedule/preview:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { name: curriculum, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [curriculum]
+      summary: Preview how linked sessions map onto the team's training days
+      description: >-
+        Requires calendar:write. Read-only. Walks the blocks in order and gives each linked session
+        the next free team training day inside its block, in the organization's time zone. Match days
+        (recorded matches and MATCH, FRIENDLY or TOURNAMENT events) and skip_dates are never used and
+        are listed in skipped_days; past times are not proposed. Each slot reports overlaps with the
+        team's events and with the facility's bookings (another team's booking is shown without its
+        title), and warns about MEDIUM or HIGH load the day before a match. Sessions already on the
+        calendar are shown with their slot, never re-planned. A DRAFT curriculum can be previewed
+        but not confirmed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CurriculumSchedulePreviewRequest" }
+      responses:
+        "200":
+          description: Preview
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CurriculumSchedulePreview" }
+        "400": { $ref: "#/components/responses/CurriculumBadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/CurriculumNotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/organizations/{org}/curricula/{curriculum}/schedule:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { name: curriculum, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [curriculum]
+      summary: Schedule the chosen slots as TRAINING events, all or nothing
+      description: >-
+        Requires calendar:write. The curriculum must be ACTIVE and at the version shown in the
+        preview. Every slot is re-validated: the session belongs to this curriculum and is APPROVED,
+        the day is inside its block, not a match day and not in the past, and nothing overlaps on
+        the team's calendar or at the facility. Events are created through the calendar's own
+        creation path (approval check, overlap constraints, equipment warnings, audit, Google
+        Calendar export) in one transaction; any failure schedules nothing and names the session.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CurriculumScheduleConfirm" }
+      responses:
+        "201":
+          description: Events created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, warnings]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/CalendarEvent" } }
+                  warnings: { type: array, items: { type: string }, description: Day-before-match load notes. }
+        "400": { $ref: "#/components/responses/CurriculumBadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/CurriculumNotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  # --- matches ---
+  /api/v1/organizations/{org}/matches:
+    parameters: [{ $ref: "#/components/parameters/Org" }]
+    get:
+      tags: [matches]
+      summary: Fixtures and results for one team, newest kick-off first
+      description: Requires team:read and access to the team.
+      parameters:
+        - { name: team_id, in: query, required: true, schema: { type: string, format: uuid } }
+        - name: from
+          in: query
+          description: Inclusive lower bound. YYYY-MM-DD (a date in the organization's time zone) or RFC 3339.
+          schema: { type: string }
+        - name: to
+          in: query
+          description: Upper bound. A YYYY-MM-DD date includes that whole day; an RFC 3339 instant is exclusive.
+          schema: { type: string }
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/MatchStatus" } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 100 } }
+      responses:
+        "200":
+          description: Matches
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Match" } }
+        "400": { $ref: "#/components/responses/MatchBadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [matches]
+      summary: Record a fixture, or a played result
+      description: Requires match:write and access to the team. A COMPLETED match needs both scores and a kick-off that is not in the future; completing a match adds a reminder notification for the author.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MatchInput" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Match" }
+        "400": { $ref: "#/components/responses/MatchBadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/organizations/{org}/matches/{match}:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { $ref: "#/components/parameters/MatchId" }
+    get:
+      tags: [matches]
+      summary: One match with its player sheet, events, event summary, observations and latest AI review
+      responses:
+        "200":
+          description: Match detail
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MatchDetail" }
+        "400": { $ref: "#/components/responses/MatchBadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/MatchNotFound" }
+    patch:
+      tags: [matches]
+      summary: Edit a match (JSON merge patch, bound to its version)
+      description: |
+        Keys that are absent keep their value; an explicit null clears a statistic. The team
+        cannot change. Leaving COMPLETED is refused while a player sheet exists, and the team's
+        score cannot fall below the goals credited on the sheet.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MatchPatch" }
+      responses:
+        "200":
+          description: Updated; version is incremented
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Match" }
+        "400": { $ref: "#/components/responses/MatchBadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/MatchNotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+    delete:
+      tags: [matches]
+      summary: Delete a fixture entered by mistake
+      description: Refused with 409 when the match has player statistics, events, observations or reviews; set its status to CANCELLED instead.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version]
+              properties:
+                version: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema: { type: object, properties: { deleted: { type: boolean } } }
+        "400": { $ref: "#/components/responses/MatchBadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/MatchNotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/organizations/{org}/matches/{match}/player-stats:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { $ref: "#/components/parameters/MatchId" }
+    put:
+      tags: [matches]
+      summary: Replace the whole player statistics sheet in one transaction
+      description: |
+        Requires match:write. Bound to the match's stats_version (0 before the first save). Every
+        player must belong to the match's team, at most 11 starters, completed actions never exceed
+        attempts, and the goals on the sheet cannot exceed the team's score. A non-empty sheet
+        requires the match to be COMPLETED; items is required and an empty list clears the sheet.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [stats_version, items]
+              properties:
+                stats_version: { type: integer, minimum: 0 }
+                items:
+                  type: array
+                  maxItems: 60
+                  items: { $ref: "#/components/schemas/PlayerMatchStatInput" }
+      responses:
+        "200":
+          description: The saved sheet
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PlayerMatchStatSheet" }
+        "400": { $ref: "#/components/responses/MatchBadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/MatchNotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/organizations/{org}/matches/{match}/events:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { $ref: "#/components/parameters/MatchId" }
+    post:
+      tags: [matches]
+      summary: Tag one match event
+      description: Requires match:write. Allowed for a COMPLETED match, or a SCHEDULED match once it has kicked off (live tagging, 15-minute clock allowance); at most 600 events per match.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MatchEventInput" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MatchEvent" }
+        "400": { $ref: "#/components/responses/MatchBadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/MatchNotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/organizations/{org}/matches/{match}/events/{event}:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { $ref: "#/components/parameters/MatchId" }
+      - { $ref: "#/components/parameters/MatchEventId" }
+    delete:
+      tags: [matches]
+      summary: Remove a tagged event
+      responses:
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema: { type: object, properties: { deleted: { type: boolean } } }
+        "400": { $ref: "#/components/responses/MatchBadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/MatchNotFound" }
+
+  /api/v1/organizations/{org}/matches/{match}/event-summary:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { $ref: "#/components/parameters/MatchId" }
+    get:
+      tags: [matches]
+      summary: Event counts by type, by zone and by type x zone for one match
+      responses:
+        "200":
+          description: Summary
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MatchEventSummary" }
+        "400": { $ref: "#/components/responses/MatchBadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/MatchNotFound" }
+
+  /api/v1/organizations/{org}/matches/{match}/review:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { $ref: "#/components/parameters/MatchId" }
+    post:
+      tags: [matches]
+      summary: Generate and store an AI match review grounded in the stored match record
+      description: |
+        Requires match:write and ai:use; the match must be COMPLETED. The review uses only this
+        match, its team and player statistics, its events by type and zone, coach observations,
+        up to five earlier completed matches, training from the five weeks before, and up to four
+        knowledge excerpts. Gaps in the record are always listed in data_gaps; when only the result
+        is recorded, patterns is empty. Cited sources are reauthorized before storage. The body is
+        optional; an empty body means English and no question.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                language: { type: string, enum: [en, id], default: en }
+                question: { type: string, maxLength: 300, description: "Optional coach question the review should answer, e.g. \"Why do we keep losing the ball?\"" }
+      responses:
+        "201":
+          description: Stored review
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MatchReview" }
+        "400": { $ref: "#/components/responses/MatchBadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/MatchNotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/MatchAIBudget" }
+        "502": { $ref: "#/components/responses/MatchAIFailed" }
+        "503": { $ref: "#/components/responses/MatchAIUnavailable" }
+
+  /api/v1/organizations/{org}/matches/{match}/reviews:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { $ref: "#/components/parameters/MatchId" }
+    get:
+      tags: [matches]
+      summary: Stored AI reviews for a match, newest first
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
+      responses:
+        "200":
+          description: Reviews
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/MatchReview" } }
+        "400": { $ref: "#/components/responses/MatchBadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/MatchNotFound" }
+
+  /api/v1/organizations/{org}/observations:
+    parameters: [{ $ref: "#/components/parameters/Org" }]
+    get:
+      tags: [matches]
+      summary: Coach observations for a team, newest first
+      parameters:
+        - { name: team_id, in: query, required: true, schema: { type: string, format: uuid } }
+        - { name: match_id, in: query, schema: { type: string, format: uuid } }
+        - { name: player_id, in: query, schema: { type: string, format: uuid } }
+        - { name: training_id, in: query, schema: { type: string, format: uuid } }
+        - { name: category, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+      responses:
+        "200":
+          description: Observations
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/CoachObservation" } }
+        "400": { $ref: "#/components/responses/MatchBadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [matches]
+      summary: Record a coach observation
+      description: Requires match:write. A linked player, match or training session must belong to the same team.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CoachObservationInput" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CoachObservation" }
+        "400": { $ref: "#/components/responses/MatchBadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/organizations/{org}/observations/{observation}:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { $ref: "#/components/parameters/ObservationId" }
+    delete:
+      tags: [matches]
+      summary: Delete an observation (its author with match:write, or staff with team:write)
+      responses:
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema: { type: object, properties: { deleted: { type: boolean } } }
+        "400": { $ref: "#/components/responses/MatchBadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/MatchNotFound" }
+
+  # --- analytics ---
+  /api/v1/organizations/{org}/analytics/team:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { name: team_id, in: query, required: true, schema: { type: string, format: uuid } }
+      - { $ref: "#/components/parameters/AnalyticsFrom" }
+      - { $ref: "#/components/parameters/AnalyticsTo" }
+    get:
+      tags: [analytics]
+      summary: Team record, match series, averages, trend, training load, attendance, balance and development focus
+      description: Requires team:read and access to the team.
+      responses:
+        "200":
+          description: Team analytics for the window
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AnalyticsTeam" }
+        "400": { $ref: "#/components/responses/AnalyticsBadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/organizations/{org}/analytics/players:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { name: team_id, in: query, required: true, schema: { type: string, format: uuid } }
+      - { $ref: "#/components/parameters/AnalyticsFrom" }
+      - { $ref: "#/components/parameters/AnalyticsTo" }
+    get:
+      tags: [analytics]
+      summary: Squad table with match totals, training attendance and latest assessment per player
+      description: |
+        Requires team:read and access to the team. Lists the team's current players (all statuses)
+        ordered by shirt number then name. Match figures come from this team's completed matches in
+        the window; an unused substitute (0 minutes, not started) is recorded but not an appearance.
+      responses:
+        "200":
+          description: Players
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [team, window, recorded_sessions, items]
+                properties:
+                  team: { $ref: "#/components/schemas/AnalyticsTeamRef" }
+                  window: { $ref: "#/components/schemas/AnalyticsWindow" }
+                  recorded_sessions:
+                    type: integer
+                    description: Programme sessions in the window with per-player attendance rows.
+                  items: { type: array, items: { $ref: "#/components/schemas/AnalyticsPlayerRow" } }
+        "400": { $ref: "#/components/responses/AnalyticsBadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/organizations/{org}/analytics/players/{player}:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { name: player, in: path, required: true, schema: { type: string, format: uuid } }
+      - { $ref: "#/components/parameters/AnalyticsFrom" }
+      - { $ref: "#/components/parameters/AnalyticsTo" }
+    get:
+      tags: [analytics]
+      summary: One player's match-by-match series, attendance, assessments, goals and observation counts
+      description: |
+        Requires team:read and access to the player's current team. Matches, attendance and
+        observations are limited to the window and to teams the caller can read (a player who moved
+        up keeps earlier matches for staff of that team). Assessments (newest first, at most 50) and
+        development goals are the player's development record and are not limited to the window.
+        No labels or judgements are computed.
+      responses:
+        "200":
+          description: Player analytics
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AnalyticsPlayerDetail" }
+        "400": { $ref: "#/components/responses/AnalyticsBadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404":
+          description: No such player in this organization
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /api/v1/organizations/{org}/analytics/themes:
+    parameters: [{ $ref: "#/components/parameters/Org" }]
+    get:
+      tags: [analytics]
+      summary: The training-balance keyword classifier, so the interface can explain a classification
+      description: |
+        Requires team:read. Keywords are matched against a session's title and primary objective:
+        text is lower-cased and split on anything that is not a letter or digit; keywords match
+        whole words, and a trailing * matches words starting with that stem. Longer keywords are
+        tried first and consume the words they match (so "counter attack" is Transition and not
+        also Attacking play), neutral phrases are consumed without a theme, a session may belong to
+        several themes, OTHER applies only when no specific theme matched, and a session matching
+        nothing is unclassified.
+      responses:
+        "200":
+          description: Theme catalogue
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [method, fields, neutral_phrases, items]
+                properties:
+                  method: { type: string, const: keyword }
+                  fields: { type: array, items: { type: string }, example: [title, primary_objective] }
+                  neutral_phrases: { type: array, items: { type: string } }
+                  items: { type: array, items: { $ref: "#/components/schemas/AnalyticsTheme" } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/organizations/{org}/analytics/insights:
+    parameters: [{ $ref: "#/components/parameters/Org" }]
+    post:
+      tags: [analytics]
+      summary: AI insights over the team analytics, each tied to the metrics that support it
+      description: |
+        Requires team:read, ai:use and access to the team. Computes the team analytics for the
+        window, sends a flat metrics snapshot (no player or team names) to the assistant, and keeps
+        only insights whose kind is known and whose every metric_key exists in the snapshot; the rest
+        are counted in "dropped". Nothing is stored except an audit entry. Uses the organization's
+        daily AI budget.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AnalyticsInsightsRequest" }
+      responses:
+        "200":
+          description: Insights with the metric snapshot they were based on
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AnalyticsInsights" }
+        "400": { $ref: "#/components/responses/AnalyticsBadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422":
+          description: Nothing is recorded for this team in the window (no completed matches, sessions or curriculum blocks)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: The organization's daily AI budget is spent
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "502":
+          description: The model failed or returned insights that did not match the metrics; the message explains which
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503":
+          description: No Gemini API key is configured on this server
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+
+components:
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: coach_session
+  parameters:
+    Org:
+      name: org
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    Team:
+      name: team
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    Session:
+      name: session
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    # --- matches ---
+    MatchId:
+      name: match
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    MatchEventId:
+      name: event
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    ObservationId:
+      name: observation
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    # --- analytics ---
+    AnalyticsFrom:
+      name: from
+      in: query
+      description: First day of the window, YYYY-MM-DD in the organization's timezone (inclusive).
+      schema: { type: string, format: date }
+    AnalyticsTo:
+      name: to
+      in: query
+      description: Last day of the window, YYYY-MM-DD in the organization's timezone (inclusive).
+      schema: { type: string, format: date }
+  responses:
+    Unauthorized:
+      description: No valid session
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Forbidden:
+      description: Membership or permission missing
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Conflict:
+      description: Version, state or scheduling conflict
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    PlanRejected:
+      description: The plan failed schema or football-domain validation
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    # --- curriculum ---
+    CurriculumBadRequest:
+      description: The request is malformed or a value is out of range; the message names the field
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    CurriculumNotFound:
+      description: The curriculum, block, outline or session does not exist in this organization
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    CurriculumAIBudget:
+      description: The organization has used its daily AI request budget
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    CurriculumAIFailed:
+      description: The model could not produce a draft that passes validation; nothing was stored
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    CurriculumAIUnconfigured:
+      description: No Gemini API key is configured on this server
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    # --- matches ---
+    MatchBadRequest:
+      description: The request failed validation; the message says what to fix
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    MatchNotFound:
+      description: No such record in this organization
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    MatchAIUnavailable:
+      description: GEMINI_API_KEY is not configured on this server
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    MatchAIBudget:
+      description: The organization's daily AI request budget is spent
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    MatchAIFailed:
+      description: The model failed or its review did not pass validation; the message is safe to show
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    # --- analytics ---
+    AnalyticsBadRequest:
+      description: Invalid team_id, player id, dates, a reversed range, a range over 400 days, or an invalid body
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+    Capabilities:
+      type: object
+      properties:
+        google_login: { type: boolean }
+        gemini: { type: boolean }
+        calendar: { type: boolean }
+        dev_auth: { type: boolean }
+    Identity:
+      type: object
+      properties:
+        user:
+          type: object
+          properties:
+            id: { type: string, format: uuid }
+            name: { type: string }
+            email: { type: string }
+        organizations: { type: array, items: { $ref: "#/components/schemas/Organization" } }
+        csrf_token: { type: string }
+        capabilities: { $ref: "#/components/schemas/Capabilities" }
+    Organization:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        timezone: { type: string }
+        role:
+          type: string
+          enum: [OWNER, ACADEMY_ADMIN, TECHNICAL_DIRECTOR, HEAD_COACH, ASSISTANT_COACH, ANALYST, STRENGTH_COACH, TEAM_MANAGER, PLAYER, PARENT]
+    TeamInput:
+      type: object
+      required: [name, age_group]
+      properties:
+        academy_id: { type: string }
+        name: { type: string, maxLength: 160 }
+        age_group: { type: string, maxLength: 40 }
+        level: { type: string }
+        season: { type: string }
+        formation: { type: string }
+        philosophy: { type: string }
+        training_days:
+          type: array
+          items: { type: string, enum: [MONDAY, TUESDAY, WEDNESDAY, THURSDAY, FRIDAY, SATURDAY, SUNDAY] }
+        duration_minutes: { type: integer, minimum: 20, maximum: 300 }
+    Team:
+      allOf:
+        - { $ref: "#/components/schemas/TeamInput" }
+        - type: object
+          properties:
+            id: { type: string, format: uuid }
+            organization_id: { type: string, format: uuid }
+            created_at: { type: string, format: date-time }
+            updated_at: { type: string, format: date-time }
+    PlayerInput:
+      type: object
+      required: [first_name]
+      properties:
+        first_name: { type: string, maxLength: 100 }
+        last_name: { type: string, maxLength: 100 }
+        date_of_birth: { type: [string, "null"], format: date }
+        position: { type: string }
+        dominant_foot: { type: string, enum: [LEFT, RIGHT, BOTH] }
+        shirt_number: { type: [integer, "null"], minimum: 0, maximum: 999 }
+        status: { type: string, enum: [AVAILABLE, INJURED, UNAVAILABLE, REHABILITATION, INACTIVE] }
+        notes: { type: string }
+    Player:
+      allOf:
+        - { $ref: "#/components/schemas/PlayerInput" }
+        - type: object
+          properties:
+            id: { type: string, format: uuid }
+            organization_id: { type: string, format: uuid }
+            team_id: { type: string, format: uuid }
+    TrainingPlan:
+      $ref: "./schemas/training-plan.schema.json"
+    Training:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        organization_id: { type: string, format: uuid }
+        team_id: { type: string, format: uuid }
+        title: { type: string }
+        primary_objective: { type: string }
+        duration_minutes: { type: integer }
+        training_load: { type: string, enum: [LOW, MEDIUM, HIGH, RECOVERY] }
+        player_count: { type: integer }
+        origin: { type: string, enum: [AI_GENERATED, COACH_CREATED] }
+        status: { type: string, enum: [DRAFT, APPROVED, SCHEDULED, COMPLETED, CANCELLED, ARCHIVED] }
+        plan: { $ref: "#/components/schemas/TrainingPlan" }
+        version: { type: integer }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        feedback:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string, format: uuid }
+              attendance: { type: integer }
+              actual_duration: { type: integer }
+              rpe: { type: integer }
+              objective_achieved: { type: boolean }
+              notes: { type: string }
+              created_at: { type: string, format: date-time }
+    Citation:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        document_id: { type: string, format: uuid }
+        title: { type: string }
+        section: { type: string }
+        page: { type: integer }
+        excerpt: { type: string }
+        score: { type: number }
+        scope: { type: string, enum: [GLOBAL, ORGANIZATION] }
+    Document:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        scope: { type: string, enum: [GLOBAL, ORGANIZATION] }
+        title: { type: string }
+        filename: { type: string }
+        source: { type: string }
+        status: { type: string, enum: [QUEUED, PROCESSING, PROCESSED, OCR_REQUIRED, FAILED, DELETED] }
+        error: { type: string }
+        chunk_count: { type: integer }
+        active_version: { type: integer }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        chunks:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string, format: uuid }
+              chunk_index: { type: integer }
+              section: { type: string }
+              page: { type: integer }
+              chunk_text: { type: string }
+    Conversation:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        team_id: { type: string, format: uuid }
+        title: { type: string }
+        created_at: { type: string, format: date-time }
+    Message:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        role: { type: string, enum: [user, assistant] }
+        content: { type: string, description: Plain text for the coach's messages; Markdown with citation markers for answers. }
+        metadata:
+          type: object
+          properties:
+            intents: { type: array, items: { type: string } }
+            sources: { type: array, items: { $ref: "#/components/schemas/Citation" } }
+            training_id: { type: string, format: uuid }
+            curriculum_suggestion: { $ref: "#/components/schemas/CurriculumSuggestion" }
+            curriculum_id: { type: string, format: uuid, description: "The curriculum drafted from curriculum_suggestion, once linked." }
+        created_at: { type: string, format: date-time }
+    CurriculumSuggestion:
+      type: object
+      description: >-
+        A multi-week plan the assistant proposes instead of writing it in the chat. Its length,
+        focus, start_date, sessions_per_week and notes, with the conversation's team_id and an
+        empty title, form a POST /curricula/generate body that passes that endpoint's
+        validation. weeks and label are for display only; that endpoint rejects unknown fields,
+        so they must not be sent to it.
+      required: [length, weeks, label, focus, start_date, sessions_per_week, notes]
+      properties:
+        length: { type: string, enum: [4_WEEKS, 6_WEEKS, 8_WEEKS, 12_WEEKS, HALF_SEASON, FULL_SEASON] }
+        weeks: { type: integer, description: "Weeks the length covers: 4, 6, 8, 12, 20 or 40." }
+        label: { type: string, description: 'For display, e.g. "8 weeks" or "half season (20 weeks)".' }
+        focus: { type: string, minLength: 3, maxLength: 500 }
+        start_date:
+          type: string
+          format: date
+          description: >-
+            The start date the coach asked for, when it lies from the day of the answer to a year
+            ahead, otherwise the first Monday after the day of the answer, in the academy's time
+            zone. It is not updated later; a client drafting from an older answer moves a date
+            that has passed forward.
+        sessions_per_week: { type: integer, minimum: 0, maximum: 7, description: "The sessions per week the coach asked for, else the team's number of usual training days; 0 lets the generator choose its default." }
+        notes: { type: string, maxLength: 2000, description: "The assistant's analysis from the answer, for the generator. May be empty." }
+    CalendarEventInput:
+      type: object
+      required: [team_id, title, event_type, starts_at, ends_at, timezone]
+      properties:
+        team_id: { type: string, format: uuid }
+        training_id: { type: string }
+        facility_id: { type: string }
+        title: { type: string, maxLength: 300 }
+        event_type:
+          type: string
+          enum: [TRAINING, MATCH, FRIENDLY, TOURNAMENT, RECOVERY, VIDEO_SESSION, ASSESSMENT, TEAM_MEETING, INDIVIDUAL_SESSION]
+        starts_at: { type: string, format: date-time }
+        ends_at: { type: string, format: date-time }
+        timezone: { type: string, description: IANA time zone }
+        location: { type: string }
+        description: { type: string }
+    CalendarEvent:
+      allOf:
+        - { $ref: "#/components/schemas/CalendarEventInput" }
+        - type: object
+          properties:
+            id: { type: string, format: uuid }
+            status: { type: string, enum: [CONFIRMED, CANCELLED] }
+            version: { type: integer }
+            warnings:
+              type: array
+              description: Equipment the plan needs beyond recorded inventory
+              items:
+                type: object
+                properties:
+                  name: { type: string }
+                  required: { type: integer }
+                  available: { type: integer }
+    CalendarConnection:
+      type: object
+      properties:
+        configured: { type: boolean }
+        connected: { type: boolean }
+        calendar_id: { type: string }
+        status: { type: string }
+        error: { type: string }
+        last_synced_at: { type: [string, "null"], format: date-time }
+        redirect_uris:
+          type: array
+          items: { type: string, format: uri }
+          description: Sent only while Google is not configured (configured is false) - the OAuth redirect URIs an administrator registers, built from the server's PUBLIC_URL.
+    # --- curriculum ---
+    CurriculumStatus:
+      type: string
+      enum: [DRAFT, ACTIVE, COMPLETED, ARCHIVED]
+    TrainingLoad:
+      type: string
+      enum: [LOW, MEDIUM, HIGH, RECOVERY]
+    CurriculumOutline:
+      type: object
+      required: [title, objective, training_load]
+      properties:
+        title: { type: string, maxLength: 200 }
+        objective: { type: string, maxLength: 1000 }
+        training_load: { $ref: "#/components/schemas/TrainingLoad" }
+    CurriculumLinkedSession:
+      type: object
+      required: [id, block_id, title, status, training_load, duration_minutes, outline_index, event_id, scheduled_at, linked_at]
+      properties:
+        id: { type: string, format: uuid, description: The training session's id. }
+        block_id: { type: string, format: uuid }
+        title: { type: string }
+        status: { type: string, enum: [DRAFT, APPROVED, SCHEDULED, COMPLETED, CANCELLED, ARCHIVED] }
+        training_load: { $ref: "#/components/schemas/TrainingLoad" }
+        duration_minutes: { type: integer }
+        outline_index: { type: [integer, "null"] }
+        event_id: { type: [string, "null"], format: uuid }
+        scheduled_at: { type: [string, "null"], format: date-time }
+        linked_at: { type: string, format: date-time }
+    CurriculumBlockInput:
+      type: object
+      required: [title, start_date, end_date]
+      properties:
+        id: { type: string, format: uuid, description: PATCH only. An existing block of this curriculum; omit for a new block. }
+        title: { type: string, maxLength: 200 }
+        start_date: { type: string, format: date }
+        end_date: { type: string, format: date }
+        technical_focus: { type: string, maxLength: 1000 }
+        tactical_focus: { type: string, maxLength: 1000 }
+        physical_focus: { type: string, maxLength: 1000 }
+        psychological_focus: { type: string, maxLength: 1000 }
+        social_focus: { type: string, maxLength: 1000 }
+        session_outlines: { type: array, maxItems: 30, items: { $ref: "#/components/schemas/CurriculumOutline" } }
+        assessment: { type: string, maxLength: 2000 }
+        success_indicators: { type: array, maxItems: 12, items: { type: string, maxLength: 300 } }
+    CurriculumBlock:
+      type: object
+      required: [id, sequence, title, start_date, end_date, technical_focus, tactical_focus, physical_focus,
+        psychological_focus, social_focus, session_outlines, assessment, success_indicators, sessions]
+      properties:
+        id: { type: string, format: uuid }
+        sequence: { type: integer, minimum: 1 }
+        title: { type: string }
+        start_date: { type: string, format: date }
+        end_date: { type: string, format: date }
+        technical_focus: { type: string }
+        tactical_focus: { type: string }
+        physical_focus: { type: string }
+        psychological_focus: { type: string }
+        social_focus: { type: string }
+        session_outlines: { type: array, items: { $ref: "#/components/schemas/CurriculumOutline" } }
+        assessment: { type: string }
+        success_indicators: { type: array, items: { type: string } }
+        sessions: { type: array, items: { $ref: "#/components/schemas/CurriculumLinkedSession" } }
+    Curriculum:
+      type: object
+      required: [id, organization_id, team_id, title, description, status, origin, start_date, end_date,
+        development_objectives, focus, rationale, notes, sessions_per_week, version, created_by, created_at,
+        updated_at, approved_by, approved_at, approved_version, block_count, session_count]
+      properties:
+        id: { type: string, format: uuid }
+        organization_id: { type: string, format: uuid }
+        team_id: { type: string, format: uuid }
+        title: { type: string }
+        description: { type: string }
+        status: { $ref: "#/components/schemas/CurriculumStatus" }
+        origin: { type: string, enum: [AI_GENERATED, COACH_CREATED] }
+        start_date: { type: string, format: date }
+        end_date: { type: string, format: date }
+        development_objectives: { type: array, items: { type: string } }
+        focus: { type: string, description: The focus the coach asked for. }
+        rationale: { type: string, description: Why this progression suits the team (AI drafts). }
+        notes: { type: string }
+        sessions_per_week: { type: integer, minimum: 1, maximum: 7 }
+        version: { type: integer, minimum: 1 }
+        created_by: { type: [string, "null"], format: uuid }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        approved_by: { type: [string, "null"], format: uuid }
+        approved_at: { type: [string, "null"], format: date-time }
+        approved_version: { type: [integer, "null"], description: The version the coach reviewed when approving. }
+        block_count: { type: integer }
+        session_count: { type: integer }
+    CurriculumDetail:
+      allOf:
+        - { $ref: "#/components/schemas/Curriculum" }
+        - type: object
+          required: [blocks, citations]
+          properties:
+            blocks: { type: array, items: { $ref: "#/components/schemas/CurriculumBlock" } }
+            citations: { type: array, items: { $ref: "#/components/schemas/Citation" } }
+    CurriculumGenerated:
+      allOf:
+        - { $ref: "#/components/schemas/CurriculumDetail" }
+        - type: object
+          required: [warnings]
+          properties:
+            warnings: { type: array, items: { type: string }, description: Repairs applied to the model's draft and notes about missing grounding. }
+    CurriculumCreate:
+      type: object
+      required: [team_id, title, start_date, end_date]
+      properties:
+        team_id: { type: string, format: uuid }
+        title: { type: string, maxLength: 200 }
+        description: { type: string, maxLength: 4000 }
+        start_date: { type: string, format: date }
+        end_date: { type: string, format: date, description: At most 53 weeks after start_date. }
+        development_objectives: { type: array, maxItems: 20, items: { type: string, maxLength: 300 } }
+        sessions_per_week: { type: integer, minimum: 1, maximum: 7 }
+        focus: { type: string, maxLength: 1000 }
+        notes: { type: string, maxLength: 2000 }
+        blocks: { type: array, maxItems: 60, items: { $ref: "#/components/schemas/CurriculumBlockInput" } }
+    CurriculumPatch:
+      type: object
+      required: [version]
+      properties:
+        version: { type: integer, minimum: 1 }
+        title: { type: string, maxLength: 200 }
+        description: { type: string, maxLength: 4000 }
+        start_date: { type: string, format: date }
+        end_date: { type: string, format: date }
+        development_objectives: { type: array, maxItems: 20, items: { type: string, maxLength: 300 } }
+        sessions_per_week: { type: integer, minimum: 1, maximum: 7 }
+        focus: { type: string, maxLength: 1000 }
+        rationale: { type: string, maxLength: 4000 }
+        notes: { type: string, maxLength: 2000 }
+        blocks: { type: array, maxItems: 60, items: { $ref: "#/components/schemas/CurriculumBlockInput" } }
+    CurriculumVersion:
+      type: object
+      required: [version]
+      properties:
+        version: { type: integer, minimum: 1 }
+    CurriculumGenerateRequest:
+      type: object
+      required: [team_id, start_date, length, focus]
+      properties:
+        team_id: { type: string, format: uuid }
+        start_date: { type: string, format: date, description: Within the last four weeks or the next year. }
+        length:
+          type: string
+          enum: [4_WEEKS, 6_WEEKS, 8_WEEKS, 12_WEEKS, HALF_SEASON, FULL_SEASON]
+          description: HALF_SEASON is 20 weeks and FULL_SEASON 40 weeks.
+        sessions_per_week: { type: integer, minimum: 0, maximum: 7, description: "0 or omitted: the number of team training days, or 2." }
+        focus: { type: string, minLength: 3, maxLength: 500 }
+        title: { type: string, maxLength: 200, description: Used instead of the model's title. }
+        notes: { type: string, maxLength: 2000 }
+    CurriculumDraftSession:
+      type: object
+      required: [training, link, citations, warnings]
+      properties:
+        training: { $ref: "#/components/schemas/Training" }
+        link: { $ref: "#/components/schemas/CurriculumLinkedSession" }
+        citations: { type: array, items: { $ref: "#/components/schemas/Citation" } }
+        warnings: { type: array, items: { type: string } }
+    CurriculumSchedulePreviewRequest:
+      type: object
+      required: [start_time]
+      properties:
+        start_time: { type: string, pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$", description: 24-hour local time in the organization's zone. }
+        facility_id: { type: string, description: "A facility id (UUID) of this organization; empty or omitted for no facility." }
+        location: { type: string, maxLength: 1000 }
+        skip_dates: { type: array, maxItems: 366, items: { type: string, format: date }, description: Holidays or other days not to use. }
+        include_unapproved: { type: boolean, default: false, description: "Place DRAFT sessions too, as BLOCKED slots, instead of listing them as unplaced." }
+    CurriculumScheduleConflict:
+      type: object
+      required: [kind, title, event_type, starts_at, ends_at]
+      properties:
+        kind: { type: string, enum: [TEAM_EVENT, FACILITY] }
+        event_id: { type: string, format: uuid }
+        title: { type: string, description: "\"Booked by another team\" when the booking belongs to another team." }
+        event_type: { type: string }
+        starts_at: { type: string, format: date-time }
+        ends_at: { type: string, format: date-time }
+    CurriculumScheduleSlot:
+      type: object
+      required: [training_id, title, block_id, block_sequence, block_title, training_status, training_load, duration_minutes,
+        date, weekday, starts_at, ends_at, facility_id, location, status, event_id, conflicts, warnings, message]
+      properties:
+        training_id: { type: string, format: uuid }
+        title: { type: string }
+        block_id: { type: string, format: uuid }
+        block_sequence: { type: integer }
+        block_title: { type: string }
+        training_status: { type: string }
+        training_load: { $ref: "#/components/schemas/TrainingLoad" }
+        duration_minutes: { type: integer }
+        date: { type: string, format: date }
+        weekday: { type: string, enum: [MONDAY, TUESDAY, WEDNESDAY, THURSDAY, FRIDAY, SATURDAY, SUNDAY] }
+        starts_at: { type: string, format: date-time, description: RFC 3339 with the organization's offset. }
+        ends_at: { type: string, format: date-time }
+        facility_id: { type: [string, "null"], format: uuid }
+        location: { type: string }
+        status:
+          type: string
+          enum: [READY, CONFLICT, BLOCKED, SCHEDULED, COMPLETED]
+          description: READY can be confirmed; CONFLICT overlaps a booking; BLOCKED needs approval; SCHEDULED and COMPLETED are already on the calendar.
+        event_id: { type: [string, "null"], format: uuid }
+        conflicts: { type: array, items: { $ref: "#/components/schemas/CurriculumScheduleConflict" } }
+        warnings: { type: array, items: { type: string } }
+        message: { type: string }
+    CurriculumScheduleUnplaced:
+      type: object
+      required: [training_id, title, block_id, block_sequence, block_title, training_status, reason, message]
+      properties:
+        training_id: { type: string, format: uuid }
+        title: { type: string }
+        block_id: { type: string, format: uuid }
+        block_sequence: { type: integer }
+        block_title: { type: string }
+        training_status: { type: string }
+        reason: { type: string, enum: [NOT_APPROVED, NO_TRAINING_DAY, UNAVAILABLE, COMPLETED] }
+        message: { type: string }
+    CurriculumSkippedDay:
+      type: object
+      required: [date, weekday, reason, detail]
+      properties:
+        date: { type: string, format: date }
+        weekday: { type: string }
+        reason: { type: string, enum: [MATCH_DAY, SKIP_DATE] }
+        detail: { type: string }
+    CurriculumSchedulePreview:
+      type: object
+      required: [curriculum_id, version, curriculum_status, timezone, start_time, facility_id, location, can_confirm, notice,
+        slots, unplaced, skipped_days]
+      properties:
+        curriculum_id: { type: string, format: uuid }
+        version: { type: integer, description: Send this version back when confirming. }
+        curriculum_status: { $ref: "#/components/schemas/CurriculumStatus" }
+        timezone: { type: string, description: IANA zone of the organization. }
+        start_time: { type: string }
+        facility_id: { type: [string, "null"], format: uuid }
+        location: { type: string }
+        can_confirm: { type: boolean, description: "True when the curriculum is ACTIVE and at least one slot is READY or CONFLICT (an approved session the coach can move to a free time before confirming)." }
+        notice: { type: string }
+        slots: { type: array, items: { $ref: "#/components/schemas/CurriculumScheduleSlot" } }
+        unplaced: { type: array, items: { $ref: "#/components/schemas/CurriculumScheduleUnplaced" } }
+        skipped_days: { type: array, items: { $ref: "#/components/schemas/CurriculumSkippedDay" } }
+    CurriculumScheduleConfirm:
+      type: object
+      required: [version, slots]
+      properties:
+        version: { type: integer, minimum: 1 }
+        slots:
+          type: array
+          minItems: 1
+          maxItems: 200
+          items:
+            type: object
+            required: [training_id, starts_at, ends_at]
+            properties:
+              training_id: { type: string, format: uuid }
+              starts_at: { type: string, format: date-time, description: RFC 3339 with an explicit offset. }
+              ends_at: { type: string, format: date-time, description: "After starts_at, at most five hours later." }
+              facility_id: { type: string, description: "A facility id (UUID) of this organization; empty or omitted for no facility." }
+              location: { type: string, maxLength: 1000 }
+    # --- matches ---
+    MatchStatus:
+      type: string
+      enum: [SCHEDULED, COMPLETED, CANCELLED, POSTPONED]
+    MatchType:
+      type: string
+      enum: [LEAGUE, CUP, FRIENDLY, TOURNAMENT, INTERNAL]
+    MatchVenue:
+      type: string
+      description: Empty when not recorded.
+      enum: ["", HOME, AWAY, NEUTRAL]
+    MatchEventType:
+      type: string
+      description: |
+        _CONCEDED and _AGAINST types are the opponent's actions. FOUL is a foul our team
+        committed; FOUL_WON one committed against us.
+      enum: [GOAL, GOAL_CONCEDED, SHOT, SHOT_CONCEDED, CHANCE_CREATED, CHANCE_CONCEDED, TURNOVER, RECOVERY, PRESS_WIN,
+        FOUL, FOUL_WON, CARD_YELLOW, CARD_RED, SUBSTITUTION, INJURY, SET_PIECE_FOR, SET_PIECE_AGAINST, NOTE]
+    MatchZone:
+      type: string
+      description: |
+        3x3 grid seen from our own goal: DEF is our defensive third, MID the middle third, ATT the
+        opponent's third; LEFT and RIGHT as our players attack. Empty when not recorded.
+      enum: ["", DEF_LEFT, DEF_CENTRE, DEF_RIGHT, MID_LEFT, MID_CENTRE, MID_RIGHT, ATT_LEFT, ATT_CENTRE, ATT_RIGHT]
+    MatchPeriod:
+      type: string
+      description: Empty when not recorded.
+      enum: ["", FIRST_HALF, SECOND_HALF, EXTRA_TIME_FIRST, EXTRA_TIME_SECOND]
+    PressingMetrics:
+      type: object
+      description: Optional pressing counts. Absent keys were not recorded.
+      additionalProperties: false
+      properties:
+        high_regains: { type: integer, minimum: 0, maximum: 10000, description: Ball regains in the opponent's third }
+        counterpress_regains: { type: integer, minimum: 0, maximum: 10000, description: Regains within five seconds of losing the ball }
+        ppda: { type: number, minimum: 0, maximum: 100, description: Opponent passes allowed per defensive action }
+    MatchFields:
+      type: object
+      description: |
+        Team statistics are nullable: null means not recorded. shots_on_target <= shots and
+        passes_completed <= passes; a completed count requires its attempts.
+      properties:
+        opponent: { type: string, minLength: 1, maxLength: 160 }
+        competition: { type: string, maxLength: 120 }
+        match_type: { $ref: "#/components/schemas/MatchType" }
+        venue: { $ref: "#/components/schemas/MatchVenue" }
+        starts_at: { type: string, format: date-time, description: RFC 3339 kick-off with an explicit offset }
+        location: { type: string, maxLength: 200 }
+        status: { $ref: "#/components/schemas/MatchStatus" }
+        score_for: { type: [integer, "null"], minimum: 0, maximum: 99, description: Required for COMPLETED; must be null for SCHEDULED and POSTPONED }
+        score_against: { type: [integer, "null"], minimum: 0, maximum: 99 }
+        formation: { type: string, maxLength: 40 }
+        possession: { type: [number, "null"], minimum: 0, maximum: 100, description: "Percentage, stored to one decimal" }
+        shots: { type: [integer, "null"], minimum: 0 }
+        shots_on_target: { type: [integer, "null"], minimum: 0 }
+        xg: { type: [number, "null"], minimum: 0, maximum: 20, description: Stored to two decimals }
+        passes: { type: [integer, "null"], minimum: 0 }
+        passes_completed: { type: [integer, "null"], minimum: 0 }
+        progressive_passes: { type: [integer, "null"], minimum: 0 }
+        final_third_entries: { type: [integer, "null"], minimum: 0 }
+        turnovers: { type: [integer, "null"], minimum: 0 }
+        recoveries: { type: [integer, "null"], minimum: 0 }
+        duels_won: { type: [integer, "null"], minimum: 0 }
+        pressing_metrics: { $ref: "#/components/schemas/PressingMetrics" }
+        notes: { type: string, maxLength: 4000 }
+        video_url: { type: string, maxLength: 500, description: "Empty, or an https:// link" }
+    MatchInput:
+      allOf:
+        - { $ref: "#/components/schemas/MatchFields" }
+        - type: object
+          required: [team_id, opponent, starts_at]
+          properties:
+            team_id: { type: string, format: uuid }
+    MatchPatch:
+      allOf:
+        - { $ref: "#/components/schemas/MatchFields" }
+        - type: object
+          required: [version]
+          properties:
+            version: { type: integer, minimum: 1 }
+    Match:
+      allOf:
+        - { $ref: "#/components/schemas/MatchFields" }
+        - type: object
+          properties:
+            id: { type: string, format: uuid }
+            organization_id: { type: string, format: uuid }
+            team_id: { type: string, format: uuid }
+            result: { type: [string, "null"], enum: [WIN, DRAW, LOSS, null], description: Derived for COMPLETED matches with both scores }
+            version: { type: integer, description: Send back on PATCH and DELETE }
+            stats_version: { type: integer, description: Send back on PUT player-stats; 0 before the first sheet }
+            player_stat_count: { type: integer }
+            event_count: { type: integer }
+            observation_count: { type: integer }
+            review_count: { type: integer }
+            created_at: { type: string, format: date-time }
+            updated_at: { type: string, format: date-time }
+    PlayerMatchStatInput:
+      type: object
+      required: [player_id, minutes]
+      description: Optional counts are null when not recorded. Completed actions never exceed their attempts.
+      properties:
+        player_id: { type: string, format: uuid }
+        started: { type: boolean, default: false }
+        minutes: { type: integer, minimum: 0, maximum: 150 }
+        goals: { type: integer, minimum: 0, maximum: 20, default: 0 }
+        assists: { type: integer, minimum: 0, maximum: 20, default: 0 }
+        shots: { type: [integer, "null"], minimum: 0, maximum: 100 }
+        shots_on_target: { type: [integer, "null"], minimum: 0, maximum: 100 }
+        passes: { type: [integer, "null"], minimum: 0, maximum: 1000 }
+        passes_completed: { type: [integer, "null"], minimum: 0, maximum: 1000 }
+        progressive_passes: { type: [integer, "null"], minimum: 0, maximum: 1000 }
+        dribbles: { type: [integer, "null"], minimum: 0, maximum: 200 }
+        successful_dribbles: { type: [integer, "null"], minimum: 0, maximum: 200 }
+        duels: { type: [integer, "null"], minimum: 0, maximum: 300 }
+        duels_won: { type: [integer, "null"], minimum: 0, maximum: 300 }
+        recoveries: { type: [integer, "null"], minimum: 0, maximum: 300 }
+        interceptions: { type: [integer, "null"], minimum: 0, maximum: 300 }
+        tackles: { type: [integer, "null"], minimum: 0, maximum: 300 }
+        turnovers: { type: [integer, "null"], minimum: 0, maximum: 300 }
+    PlayerMatchStat:
+      allOf:
+        - { $ref: "#/components/schemas/PlayerMatchStatInput" }
+        - type: object
+          properties:
+            first_name: { type: string }
+            last_name: { type: string }
+            shirt_number: { type: [integer, "null"] }
+            position: { type: string }
+    PlayerMatchStatSheet:
+      type: object
+      properties:
+        match_id: { type: string, format: uuid }
+        stats_version: { type: integer }
+        items: { type: array, items: { $ref: "#/components/schemas/PlayerMatchStat" } }
+    MatchEventInput:
+      type: object
+      required: [minute, event_type]
+      properties:
+        minute: { type: integer, minimum: 0, maximum: 150 }
+        period: { $ref: "#/components/schemas/MatchPeriod" }
+        event_type: { $ref: "#/components/schemas/MatchEventType" }
+        zone: { $ref: "#/components/schemas/MatchZone" }
+        player_id: { type: string, description: "Empty, or a player of the match's team" }
+        note: { type: string, maxLength: 280 }
+    MatchEvent:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        match_id: { type: string, format: uuid }
+        minute: { type: integer }
+        period: { $ref: "#/components/schemas/MatchPeriod" }
+        event_type: { $ref: "#/components/schemas/MatchEventType" }
+        zone: { $ref: "#/components/schemas/MatchZone" }
+        player_id: { type: [string, "null"], format: uuid }
+        player_name: { type: [string, "null"] }
+        note: { type: string }
+        created_at: { type: string, format: date-time }
+    MatchEventSummary:
+      type: object
+      description: Events without a zone count toward total and by_type and are reported as unzoned, never placed in a cell.
+      properties:
+        match_id: { type: string, format: uuid }
+        total: { type: integer }
+        unzoned: { type: integer }
+        by_type:
+          type: array
+          items:
+            type: object
+            properties:
+              event_type: { type: string }
+              count: { type: integer }
+        by_zone:
+          type: array
+          items:
+            type: object
+            properties:
+              zone: { $ref: "#/components/schemas/MatchZone" }
+              count: { type: integer }
+        cells:
+          type: array
+          description: Sorted by count, highest first
+          items:
+            type: object
+            properties:
+              event_type: { type: string }
+              zone: { $ref: "#/components/schemas/MatchZone" }
+              count: { type: integer }
+    MatchDetail:
+      allOf:
+        - { $ref: "#/components/schemas/Match" }
+        - type: object
+          properties:
+            player_stats: { type: array, items: { $ref: "#/components/schemas/PlayerMatchStat" } }
+            events: { type: array, items: { $ref: "#/components/schemas/MatchEvent" } }
+            event_summary: { $ref: "#/components/schemas/MatchEventSummary" }
+            observations: { type: array, items: { $ref: "#/components/schemas/CoachObservation" } }
+            latest_review:
+              oneOf:
+                - { $ref: "#/components/schemas/MatchReview" }
+                - { type: "null" }
+    CoachObservationInput:
+      type: object
+      required: [team_id, category, observation]
+      properties:
+        team_id: { type: string, format: uuid }
+        player_id: { type: string, description: Empty or a player of the team }
+        match_id: { type: string, description: Empty or a match of the team }
+        training_id: { type: string, description: Empty or a training session of the team }
+        category: { type: string, enum: [TECHNICAL, TACTICAL, PHYSICAL, PSYCHOLOGICAL, SOCIAL, GENERAL] }
+        observation: { type: string, minLength: 3, maxLength: 2000 }
+        severity: { type: string, enum: [LOW, NORMAL, HIGH], default: NORMAL }
+        tags:
+          type: array
+          maxItems: 12
+          description: Normalised to lower case with underscores ("Build up" becomes build_up) and de-duplicated
+          items: { type: string, maxLength: 40 }
+    CoachObservation:
+      type: object
+      description: The coach's own statement, never model output. Older records may carry a category outside the input enum.
+      properties:
+        id: { type: string, format: uuid }
+        team_id: { type: string, format: uuid }
+        player_id: { type: [string, "null"], format: uuid }
+        player_name: { type: [string, "null"] }
+        match_id: { type: [string, "null"], format: uuid }
+        match_opponent: { type: [string, "null"] }
+        match_starts_at: { type: [string, "null"], format: date-time }
+        training_id: { type: [string, "null"], format: uuid }
+        training_title: { type: [string, "null"] }
+        category: { type: string }
+        observation: { type: string }
+        severity: { type: string, enum: [LOW, NORMAL, HIGH] }
+        tags: { type: array, items: { type: string } }
+        created_by: { type: string, format: uuid }
+        author_name: { type: string }
+        created_at: { type: string, format: date-time }
+        can_delete: { type: boolean, description: Whether the current user may delete it }
+    MatchReviewContent:
+      type: object
+      required: [summary, strengths, patterns, development_areas, recommended_training_focus, data_gaps, source_ids]
+      properties:
+        summary: { type: string }
+        strengths: { type: array, items: { type: string } }
+        patterns:
+          type: array
+          items:
+            type: object
+            required: [finding, evidence, confidence]
+            properties:
+              finding: { type: string }
+              evidence: { type: array, minItems: 1, items: { type: string } }
+              confidence: { type: string, enum: [LOW, MEDIUM, HIGH] }
+        development_areas: { type: array, items: { type: string } }
+        recommended_training_focus:
+          type: array
+          items:
+            type: object
+            required: [objective, why]
+            properties:
+              objective: { type: string }
+              why: { type: string }
+        data_gaps: { type: array, items: { type: string }, description: "Computed gaps from the stored record first, then the model's" }
+        source_ids: { type: array, items: { type: string, format: uuid } }
+    MatchReviewInputs:
+      type: object
+      description: What the review was grounded in.
+      properties:
+        language: { type: string, enum: [en, id] }
+        question: { type: string }
+        match_version: { type: integer }
+        stats_version: { type: integer }
+        team_stats_recorded: { type: integer }
+        player_stat_lines: { type: integer }
+        events: { type: integer }
+        zoned_events: { type: integer }
+        match_observations: { type: integer }
+        team_observations: { type: integer }
+        previous_matches: { type: integer }
+        training_sessions: { type: integer }
+        knowledge_excerpts: { type: integer }
+        knowledge_query: { type: string }
+        sparse: { type: boolean, description: "Only the result was recorded, so no patterns were drawn" }
+    MatchReview:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        match_id: { type: string, format: uuid }
+        content: { $ref: "#/components/schemas/MatchReviewContent" }
+        citations:
+          type: array
+          description: Cited excerpts still readable now; deleted or superseded documents drop out
+          items: { $ref: "#/components/schemas/Citation" }
+        inputs: { $ref: "#/components/schemas/MatchReviewInputs" }
+        model: { type: string }
+        stale: { type: boolean, description: "The match, its sheet, events or linked observations changed after this review" }
+        created_by: { type: string, format: uuid }
+        author_name: { type: string }
+        created_at: { type: string, format: date-time }
+    # --- analytics ---
+    AnalyticsWindow:
+      type: object
+      required: [from, to, timezone, days, starts_at, ends_at]
+      properties:
+        from: { type: string, format: date }
+        to: { type: string, format: date }
+        timezone: { type: string, description: IANA zone actually used (UTC if the stored zone cannot be loaded) }
+        days: { type: integer, minimum: 1, maximum: 400 }
+        starts_at: { type: string, format: date-time, description: Local midnight starting "from" }
+        ends_at: { type: string, format: date-time, description: Local midnight after "to" (exclusive) }
+    AnalyticsAverage:
+      type: object
+      required: [value, n]
+      properties:
+        value: { type: [number, "null"] }
+        n: { type: integer, minimum: 0 }
+    AnalyticsRate:
+      type: object
+      description: numerator / denominator x 100, rounded to one decimal; null when the denominator is 0.
+      required: [value, n, numerator, denominator]
+      properties:
+        value: { type: [number, "null"] }
+        n: { type: integer, minimum: 0, description: Records that carried both values }
+        numerator: { type: integer }
+        denominator: { type: integer }
+    AnalyticsTotal:
+      type: object
+      description: Sum over the n records that carried the value; null when none did.
+      required: [value, n]
+      properties:
+        value: { type: [integer, "null"] }
+        n: { type: integer, minimum: 0 }
+    AnalyticsTeamRef:
+      type: object
+      required: [id, name, age_group, level]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        age_group: { type: string }
+        level: { type: string }
+    AnalyticsPlayerRef:
+      type: object
+      required: [id, first_name, last_name, shirt_number, position, status]
+      properties:
+        id: { type: string, format: uuid }
+        first_name: { type: string }
+        last_name: { type: string }
+        shirt_number: { type: [integer, "null"] }
+        position: { type: string }
+        status: { type: string, enum: [AVAILABLE, INJURED, UNAVAILABLE, REHABILITATION, INACTIVE] }
+    AnalyticsRecord:
+      type: object
+      required: [played, won, drawn, lost, goals_for, goals_against, goal_difference, clean_sheets, points, win_rate, points_per_match]
+      properties:
+        played: { type: integer }
+        won: { type: integer }
+        drawn: { type: integer }
+        lost: { type: integer }
+        goals_for: { type: integer }
+        goals_against: { type: integer }
+        goal_difference: { type: integer }
+        clean_sheets: { type: integer }
+        points: { type: integer, description: "3 for a win, 1 for a draw" }
+        win_rate: { $ref: "#/components/schemas/AnalyticsRate" }
+        points_per_match: { $ref: "#/components/schemas/AnalyticsAverage" }
+    AnalyticsMatchPoint:
+      type: object
+      description: One completed match, oldest first. Statistics are null when they were not recorded.
+      required: [id, date, starts_at, opponent, competition, match_type, score_for, score_against, result]
+      properties:
+        id: { type: string, format: uuid }
+        date: { type: string, format: date, description: Kick-off date in the organization's timezone }
+        starts_at: { type: string, format: date-time }
+        opponent: { type: string }
+        competition: { type: string }
+        match_type: { type: string }
+        score_for: { type: integer }
+        score_against: { type: integer }
+        result: { type: string, enum: [W, D, L] }
+        possession: { type: [number, "null"] }
+        passes: { type: [integer, "null"] }
+        passes_completed: { type: [integer, "null"] }
+        pass_completion: { type: [number, "null"], description: Null when no passes were attempted or recorded }
+        shots: { type: [integer, "null"] }
+        shots_on_target: { type: [integer, "null"] }
+        xg: { type: [number, "null"] }
+        progressive_passes: { type: [integer, "null"] }
+        final_third_entries: { type: [integer, "null"] }
+        turnovers: { type: [integer, "null"] }
+        recoveries: { type: [integer, "null"] }
+        duels_won: { type: [integer, "null"] }
+    AnalyticsMatchAverages:
+      type: object
+      description: |
+        Per-match averages over completed matches that recorded the value. pass_completion is pooled
+        (all completed passes / all attempted passes) over matches with at least one pass attempted.
+      required: [goals_for, goals_against, points, possession, pass_completion, shots, shots_on_target, xg, turnovers, final_third_entries, recoveries, duels_won, progressive_passes]
+      properties:
+        goals_for: { $ref: "#/components/schemas/AnalyticsAverage" }
+        goals_against: { $ref: "#/components/schemas/AnalyticsAverage" }
+        points: { $ref: "#/components/schemas/AnalyticsAverage" }
+        possession: { $ref: "#/components/schemas/AnalyticsAverage" }
+        pass_completion: { $ref: "#/components/schemas/AnalyticsAverage" }
+        shots: { $ref: "#/components/schemas/AnalyticsAverage" }
+        shots_on_target: { $ref: "#/components/schemas/AnalyticsAverage" }
+        xg: { $ref: "#/components/schemas/AnalyticsAverage" }
+        turnovers: { $ref: "#/components/schemas/AnalyticsAverage" }
+        final_third_entries: { $ref: "#/components/schemas/AnalyticsAverage" }
+        recoveries: { $ref: "#/components/schemas/AnalyticsAverage" }
+        duels_won: { $ref: "#/components/schemas/AnalyticsAverage" }
+        progressive_passes: { $ref: "#/components/schemas/AnalyticsAverage" }
+    AnalyticsTrend:
+      type: object
+      description: |
+        Compares the most recent k completed matches in the window with the k matches before them,
+        where k = min(5, floor(n / 2)). With fewer than two completed matches the method is
+        insufficient_data, k is 0, recent/previous are null and metrics is empty.
+      required: [method, k, recent, previous, metrics]
+      properties:
+        method: { type: string, enum: [last_k_vs_previous_k, insufficient_data] }
+        k: { type: integer, minimum: 0, maximum: 5 }
+        recent: { oneOf: [{ $ref: "#/components/schemas/AnalyticsTrendSpan" }, { type: "null" }] }
+        previous: { oneOf: [{ $ref: "#/components/schemas/AnalyticsTrendSpan" }, { type: "null" }] }
+        metrics: { type: array, items: { $ref: "#/components/schemas/AnalyticsTrendMetric" } }
+    AnalyticsTrendSpan:
+      type: object
+      required: [from, to, n]
+      properties:
+        from: { type: string, format: date }
+        to: { type: string, format: date }
+        n: { type: integer }
+    AnalyticsTrendMetric:
+      type: object
+      required: [key, label, higher_is_better, recent, previous, change]
+      properties:
+        key: { type: string, enum: [goals_for, goals_against, points, possession, pass_completion, shots, shots_on_target, xg, turnovers, final_third_entries, recoveries, duels_won, progressive_passes] }
+        label: { type: string }
+        higher_is_better: { type: boolean, description: False for goals_against and turnovers }
+        recent: { $ref: "#/components/schemas/AnalyticsAverage" }
+        previous: { $ref: "#/components/schemas/AnalyticsAverage" }
+        change: { type: [number, "null"], description: recent minus previous; null unless both exist }
+    AnalyticsLoadShare:
+      type: object
+      required: [load, sessions, planned_minutes, share_pct]
+      properties:
+        load: { type: string, enum: [LOW, MEDIUM, HIGH, RECOVERY] }
+        sessions: { type: integer }
+        planned_minutes: { type: integer }
+        share_pct: { type: [number, "null"] }
+    AnalyticsWeekLoad:
+      type: object
+      description: |
+        One ISO week (Monday start) in the organization's timezone; every week overlapping the window
+        is listed. srpe_load = sum of RPE x actual minutes from each session's latest feedback; null
+        (with minutes null) when the week has no feedback, which is not the same as no training.
+      required: [week, week_start, programme_sessions, feedback_sessions, minutes, srpe_load, average_rpe]
+      properties:
+        week: { type: string, example: 2026-W38 }
+        week_start: { type: string, format: date }
+        programme_sessions: { type: integer }
+        feedback_sessions: { type: integer }
+        minutes: { type: [integer, "null"] }
+        srpe_load: { type: [integer, "null"] }
+        average_rpe: { $ref: "#/components/schemas/AnalyticsAverage" }
+    AnalyticsPlayerAttendance:
+      type: object
+      description: Attended = PRESENT + LATE; EXCUSED and ABSENT are not attended but reported separately.
+      required: [player, recorded, present, late, excused, absent, rate]
+      properties:
+        player: { $ref: "#/components/schemas/AnalyticsPlayerRef" }
+        recorded: { type: integer }
+        present: { type: integer }
+        late: { type: integer }
+        excused: { type: integer }
+        absent: { type: integer }
+        rate: { $ref: "#/components/schemas/AnalyticsRate" }
+    AnalyticsAttendance:
+      type: object
+      required: [squad_size, average_present, rate_pct, sessions_above_squad, recorded_sessions, players]
+      properties:
+        squad_size: { type: integer, description: "Current players on the team who are not INACTIVE (today's squad, not a historical roster)" }
+        average_present: { $ref: "#/components/schemas/AnalyticsAverage" }
+        rate_pct:
+          allOf: [{ $ref: "#/components/schemas/AnalyticsAverage" }]
+          description: Mean of (players present in feedback / squad_size x 100). Not capped; null when squad_size is 0.
+        sessions_above_squad: { type: integer, description: "Feedback sessions reporting more players than squad_size, usually an incomplete squad list" }
+        recorded_sessions: { type: integer, description: Programme sessions with per-player attendance rows }
+        players:
+          type: array
+          description: Empty when no per-player attendance was recorded in the window; otherwise every current player.
+          items: { $ref: "#/components/schemas/AnalyticsPlayerAttendance" }
+    AnalyticsThemeKey:
+      type: string
+      enum: [BUILD_UP, ATTACKING, FINISHING, ONE_V_ONE, DEFENDING, TRANSITION, SET_PIECES, GOALKEEPING, PHYSICAL, RECOVERY, OTHER]
+    AnalyticsThemeShare:
+      type: object
+      required: [theme, label, sessions, weighted_sessions, share_pct]
+      properties:
+        theme: { $ref: "#/components/schemas/AnalyticsThemeKey" }
+        label: { type: string }
+        sessions: { type: integer, description: Programme sessions that include this theme }
+        weighted_sessions: { type: number, description: A session in k themes adds 1/k to each }
+        share_pct: { type: [number, "null"], description: weighted_sessions / classified x 100; sums to 100 across themes; null when nothing is classified }
+    AnalyticsClassifiedSession:
+      type: object
+      required: [training_id, date, date_basis, title, themes]
+      properties:
+        training_id: { type: string, format: uuid }
+        date: { type: string, format: date }
+        date_basis: { type: string, enum: [CALENDAR, FEEDBACK, CREATED] }
+        title: { type: string }
+        themes: { type: array, items: { $ref: "#/components/schemas/AnalyticsThemeKey" }, description: Empty when unclassified }
+    AnalyticsBalance:
+      type: object
+      required: [method, n, classified, unclassified, themes, recent_sessions, recent_counts]
+      properties:
+        method: { type: string, const: keyword }
+        n: { type: integer, description: Programme sessions in the window }
+        classified: { type: integer }
+        unclassified: { type: integer }
+        themes: { type: array, items: { $ref: "#/components/schemas/AnalyticsThemeShare" }, description: All eleven themes in catalogue order }
+        recent_sessions: { type: array, maxItems: 8, items: { $ref: "#/components/schemas/AnalyticsClassifiedSession" }, description: "Latest programme sessions, newest first" }
+        recent_counts:
+          type: object
+          description: For each theme key, how many of recent_sessions include it (0 when absent)
+          additionalProperties: { type: integer }
+    AnalyticsObjectiveCount:
+      type: object
+      required: [objective, sessions]
+      properties:
+        objective: { type: string, description: Most recent wording; grouping ignores case and spacing }
+        sessions: { type: integer }
+    AnalyticsTraining:
+      type: object
+      required: [sessions, by_status, programme_sessions, delivered_sessions, feedback_sessions, feedback_missing, objective_achieved, average_rpe, load_distribution, weekly_load, weekly_srpe_average, attendance, top_objectives, balance]
+      properties:
+        sessions: { type: integer, description: Sessions of any status dated in the window }
+        by_status:
+          type: object
+          description: Zero-filled counts for DRAFT, APPROVED, SCHEDULED, COMPLETED, CANCELLED, ARCHIVED
+          additionalProperties: { type: integer }
+        programme_sessions: { type: integer }
+        delivered_sessions: { type: integer, description: COMPLETED or with feedback }
+        feedback_sessions: { type: integer }
+        feedback_missing: { type: integer, description: Sessions whose calendar event has ended but have no feedback }
+        objective_achieved: { $ref: "#/components/schemas/AnalyticsRate" }
+        average_rpe: { $ref: "#/components/schemas/AnalyticsAverage" }
+        load_distribution:
+          type: object
+          required: [n, items]
+          properties:
+            n: { type: integer, description: Programme sessions }
+            items: { type: array, items: { $ref: "#/components/schemas/AnalyticsLoadShare" } }
+        weekly_load: { type: array, items: { $ref: "#/components/schemas/AnalyticsWeekLoad" } }
+        weekly_srpe_average: { $ref: "#/components/schemas/AnalyticsAverage" }
+        attendance: { $ref: "#/components/schemas/AnalyticsAttendance" }
+        top_objectives: { type: array, maxItems: 8, items: { $ref: "#/components/schemas/AnalyticsObjectiveCount" } }
+        balance: { $ref: "#/components/schemas/AnalyticsBalance" }
+    AnalyticsDomainShare:
+      type: object
+      required: [domain, label, blocks, overlap_days, share_pct, examples]
+      properties:
+        domain: { type: string, enum: [TECHNICAL, TACTICAL, PHYSICAL, PSYCHOLOGICAL, SOCIAL] }
+        label: { type: string }
+        blocks: { type: integer, description: Blocks with a non-empty focus for this domain }
+        overlap_days: { type: integer, description: Days those blocks overlap the window }
+        share_pct: { type: [number, "null"], description: overlap_days / all domains' overlap days x 100 }
+        examples: { type: array, maxItems: 3, items: { type: string }, description: Distinct focus texts as stored }
+    AnalyticsDevelopmentFocus:
+      type: object
+      description: From curriculum blocks overlapping the window, in this team's ACTIVE or COMPLETED curricula (drafts are unreviewed and archived plans were withdrawn).
+      required: [n, curricula, domains]
+      properties:
+        n: { type: integer, description: Blocks overlapping the window }
+        curricula: { type: integer }
+        domains: { type: array, items: { $ref: "#/components/schemas/AnalyticsDomainShare" } }
+    AnalyticsTeam:
+      type: object
+      required: [team, window, generated_at, record, matches, averages, trend, training, development_focus]
+      properties:
+        team: { $ref: "#/components/schemas/AnalyticsTeamRef" }
+        window: { $ref: "#/components/schemas/AnalyticsWindow" }
+        generated_at: { type: string, format: date-time }
+        record: { $ref: "#/components/schemas/AnalyticsRecord" }
+        matches: { type: array, items: { $ref: "#/components/schemas/AnalyticsMatchPoint" } }
+        averages: { $ref: "#/components/schemas/AnalyticsMatchAverages" }
+        trend: { $ref: "#/components/schemas/AnalyticsTrend" }
+        training: { $ref: "#/components/schemas/AnalyticsTraining" }
+        development_focus: { $ref: "#/components/schemas/AnalyticsDevelopmentFocus" }
+    AnalyticsPlayerSummary:
+      type: object
+      required: [matches_recorded, appearances, starts, minutes, goals, assists, pass_completion, shots, shots_on_target, duels_won_pct, turnovers, recoveries]
+      properties:
+        matches_recorded: { type: integer, description: "Player rows in completed matches, including unused substitutes" }
+        appearances: { type: integer, description: Rows with minutes > 0 or a start }
+        starts: { type: integer }
+        minutes: { type: integer }
+        goals: { type: integer }
+        assists: { type: integer }
+        pass_completion: { $ref: "#/components/schemas/AnalyticsRate" }
+        shots: { $ref: "#/components/schemas/AnalyticsTotal" }
+        shots_on_target: { $ref: "#/components/schemas/AnalyticsTotal" }
+        duels_won_pct: { $ref: "#/components/schemas/AnalyticsRate" }
+        turnovers: { $ref: "#/components/schemas/AnalyticsTotal" }
+        recoveries: { $ref: "#/components/schemas/AnalyticsTotal" }
+    AnalyticsPlayerRow:
+      allOf:
+        - $ref: "#/components/schemas/AnalyticsPlayerSummary"
+        - type: object
+          required: [player, training_attendance, latest_assessment_at]
+          properties:
+            player: { $ref: "#/components/schemas/AnalyticsPlayerRef" }
+            training_attendance: { $ref: "#/components/schemas/AnalyticsRate" }
+            latest_assessment_at: { type: [string, "null"], format: date-time, description: Most recent assessment at any time }
+    AnalyticsPlayerMatch:
+      type: object
+      required: [match_id, team_id, date, starts_at, opponent, score_for, score_against, result, started, minutes, goals, assists]
+      properties:
+        match_id: { type: string, format: uuid }
+        team_id: { type: string, format: uuid }
+        date: { type: string, format: date }
+        starts_at: { type: string, format: date-time }
+        opponent: { type: string }
+        score_for: { type: integer }
+        score_against: { type: integer }
+        result: { type: string, enum: [W, D, L] }
+        started: { type: boolean }
+        minutes: { type: integer }
+        goals: { type: integer }
+        assists: { type: integer }
+        passes: { type: [integer, "null"] }
+        passes_completed: { type: [integer, "null"] }
+        pass_completion: { type: [number, "null"] }
+        progressive_passes: { type: [integer, "null"] }
+        shots: { type: [integer, "null"] }
+        shots_on_target: { type: [integer, "null"] }
+        dribbles: { type: [integer, "null"] }
+        successful_dribbles: { type: [integer, "null"] }
+        duels: { type: [integer, "null"] }
+        duels_won: { type: [integer, "null"] }
+        duels_won_pct: { type: [number, "null"] }
+        recoveries: { type: [integer, "null"] }
+        interceptions: { type: [integer, "null"] }
+        tackles: { type: [integer, "null"] }
+        turnovers: { type: [integer, "null"] }
+    AnalyticsAssessment:
+      type: object
+      description: Domain objects are returned exactly as stored.
+      required: [id, assessed_at, assessor_name, technical, tactical, physical, psychological, social, notes]
+      properties:
+        id: { type: string, format: uuid }
+        assessed_at: { type: string, format: date-time }
+        assessor_name: { type: string }
+        technical: { type: object }
+        tactical: { type: object }
+        physical: { type: object }
+        psychological: { type: object }
+        social: { type: object }
+        notes: { type: string }
+    AnalyticsDevelopmentGoal:
+      type: object
+      required: [id, title, target_date, status, success_metrics, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        target_date: { type: [string, "null"], format: date }
+        status: { type: string }
+        success_metrics: { description: As stored (normally an array of strings) }
+        created_at: { type: string, format: date-time }
+    AnalyticsPlayerDetail:
+      type: object
+      required: [player, window, generated_at, summary, matches, training_attendance, assessments, development_goals, observations]
+      properties:
+        player:
+          allOf:
+            - $ref: "#/components/schemas/AnalyticsPlayerRef"
+            - type: object
+              required: [team_id]
+              properties:
+                team_id: { type: string, format: uuid }
+        window: { $ref: "#/components/schemas/AnalyticsWindow" }
+        generated_at: { type: string, format: date-time }
+        summary: { $ref: "#/components/schemas/AnalyticsPlayerSummary" }
+        matches: { type: array, items: { $ref: "#/components/schemas/AnalyticsPlayerMatch" }, description: Oldest first }
+        training_attendance: { $ref: "#/components/schemas/AnalyticsPlayerAttendance" }
+        assessments: { type: array, maxItems: 50, items: { $ref: "#/components/schemas/AnalyticsAssessment" } }
+        development_goals: { type: array, items: { $ref: "#/components/schemas/AnalyticsDevelopmentGoal" }, description: "ACTIVE first, then by target date" }
+        observations:
+          type: object
+          required: [n, by_category]
+          properties:
+            n: { type: integer, description: Coach observations about this player created in the window }
+            by_category:
+              type: array
+              items:
+                type: object
+                required: [category, count]
+                properties:
+                  category: { type: string }
+                  count: { type: integer }
+    AnalyticsTheme:
+      type: object
+      required: [theme, label, keywords]
+      properties:
+        theme: { $ref: "#/components/schemas/AnalyticsThemeKey" }
+        label: { type: string }
+        keywords: { type: array, items: { type: string }, description: English and Indonesian; a trailing * is a word-stem match }
+    AnalyticsInsightsRequest:
+      type: object
+      required: [team_id]
+      additionalProperties: false
+      properties:
+        team_id: { type: string, format: uuid }
+        from: { type: string, format: date }
+        to: { type: string, format: date }
+    AnalyticsMetricValue:
+      type: object
+      required: [label, value, n]
+      properties:
+        label: { type: string }
+        value: { type: [number, "null"] }
+        n: { type: integer }
+    AnalyticsInsight:
+      type: object
+      required: [title, detail, metric_keys, kind, suggested_action]
+      properties:
+        title: { type: string, maxLength: 161 }
+        detail: { type: string }
+        metric_keys: { type: array, minItems: 1, items: { type: string }, description: Every key exists in the response's metrics object }
+        kind: { type: string, enum: [STRENGTH, DEVELOPMENT_AREA, IMBALANCE, DATA_GAP] }
+        suggested_action: { type: string }
+    AnalyticsInsights:
+      type: object
+      required: [team, window, generated_at, insights, dropped, metrics]
+      properties:
+        team: { $ref: "#/components/schemas/AnalyticsTeamRef" }
+        window: { $ref: "#/components/schemas/AnalyticsWindow" }
+        generated_at: { type: string, format: date-time }
+        insights: { type: array, maxItems: 8, items: { $ref: "#/components/schemas/AnalyticsInsight" } }
+        dropped: { type: integer, description: Model insights discarded for citing unknown metrics or an unknown kind }
+        metrics:
+          type: object
+          description: |
+            The snapshot the model saw, keyed by dotted metric name, for example record.played,
+            avg.pass_completion, trend.shots.change (only when a trend exists), training.feedback_missing,
+            training.load.high.share_pct, training.srpe.weekly_average, attendance.rate_pct,
+            balance.build_up.share_pct, balance.finishing.recent_sessions, development.technical.share_pct.
+          additionalProperties: { $ref: "#/components/schemas/AnalyticsMetricValue" }
+
+security:
+  - session: []
