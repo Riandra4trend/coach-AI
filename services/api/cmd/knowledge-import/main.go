@@ -34,6 +34,7 @@ func main() {
 }
 
 type options struct {
+	scan        bool
 	manifest    string
 	actorEmail  string
 	only        []string
@@ -53,6 +54,7 @@ func parseFlags(args []string, output io.Writer) (options, error) {
 	flags.BoolVar(&o.fetch, "fetch", false, "download missing originals from source_url and keep them only if the sha256 matches")
 	flags.BoolVar(&o.dryRun, "dry-run", false, "validate and report what would happen without downloading or writing anything")
 	flags.BoolVar(&o.retryFailed, "retry-failed", false, "queue a new indexing version for documents whose indexing FAILED")
+	flags.BoolVar(&o.scan, "scan", false, "catalogue every file in the library folder into the manifest (with -dry-run, only report); imports nothing")
 	if err := flags.Parse(args); err != nil {
 		return o, err
 	}
@@ -60,7 +62,7 @@ func parseFlags(args []string, output io.Writer) (options, error) {
 		return o, fmt.Errorf("unexpected arguments: %s", strings.Join(flags.Args(), " "))
 	}
 	o.actorEmail = strings.ToLower(strings.TrimSpace(o.actorEmail))
-	if o.actorEmail == "" && !o.dryRun {
+	if o.actorEmail == "" && !o.dryRun && !o.scan {
 		return o, errors.New("-actor-email is required: the address of an existing user, recorded as the creator of imported documents")
 	}
 	for _, id := range strings.Split(only, ",") {
@@ -84,6 +86,13 @@ func run(args []string, output, stderr io.Writer) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	if o.scan {
+		if err := scan(ctx, o, output); err != nil {
+			fmt.Fprintln(stderr, "knowledge-import scan stopped:", err)
+			return 1
+		}
+		return 0
+	}
 	failures, err := execute(ctx, o, output)
 	if err != nil {
 		// Printed as-is: a structured log line would escape the one-problem-per-line manifest report.
@@ -168,6 +177,28 @@ func execute(ctx context.Context, o options, output io.Writer) (int, error) {
 		results = append(results, im.process(ctx, d))
 	}
 	return report(output, results), nil
+}
+
+// scan catalogues the library into the manifest. Rejected files are reported and left out;
+// they never stop the scan.
+func scan(ctx context.Context, o options, output io.Writer) error {
+	m, outcomes, err := scanLibrary(ctx, o.manifest, time.Now().UTC())
+	if err != nil {
+		return err
+	}
+	reportScan(output, outcomes)
+	if err := checkManifest(m); err != nil {
+		return fmt.Errorf("the scanned manifest is not consistent:\n%w", err)
+	}
+	if o.dryRun {
+		fmt.Fprintf(output, "Dry run: %s was not changed.\n", o.manifest)
+		return nil
+	}
+	if err := writeManifest(o.manifest, m); err != nil {
+		return err
+	}
+	fmt.Fprintf(output, "Wrote %s with %d documents. Import them with -actor-email <your sign-in email>.\n", o.manifest, len(m.Documents))
+	return nil
 }
 
 func selectDocuments(m Manifest, only []string) ([]Document, error) {

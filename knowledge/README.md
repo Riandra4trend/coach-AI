@@ -20,6 +20,36 @@ knowledge/
     └── <publisher>/<id>.<ext>
 ```
 
+## Adding documents: scan, then import
+
+The quickest route needs no hand-written manifest entry:
+
+1. Copy the file into `library/<publisher>/`, for example `library/fifa/fifa-grassroots-manual.pdf`.
+   PDF, DOCX, HTML, TXT and MD are indexed; a descriptive file name becomes the title when the
+   file carries no usable title of its own. Anything else is reported as unsupported.
+2. Catalogue it: `docker compose run --rm knowledge -scan` (add `-dry-run` to only report).
+3. Import it: `docker compose run --rm knowledge -actor-email you@example.com`.
+
+The `knowledge` service is a Compose tool (profile `tools`) built from the API image, so it has
+Poppler for PDFs and reaches the database and object storage on the Compose network. The worker
+then indexes each document; watch the status on the Knowledge page. Without Docker, run
+`go run ./cmd/knowledge-import -scan` from `services/api` with Poppler installed.
+
+`-scan` reads every file with the worker's own extractor and records, for each new file: the id
+(from the file name), the publisher (from the folder, using the list in
+`services/api/cmd/knowledge-import/scan.go`), the checksum, size, format, page count, whether it
+has a text layer, the title, the language, a year written in the file name (or the PDF creation
+year), age groups found in the file name or title, and topics. It keeps every existing entry as
+it is, refreshes the checksum of a file that changed (the next import indexes it as a new
+version), follows a file that was renamed or moved (same bytes, same id), and reports files the
+manifest lists but the library no longer has. PDFs without a text layer are catalogued with
+`text_extractable: false` and skipped by the import until a searchable edition replaces them.
+
+What the bytes cannot tell is never guessed: a scanned entry has an empty `source_url` (unless an
+HTML page names its own canonical address), a `license_note` saying the terms were not recorded,
+and a `verification` note saying the source was not verified. Complete those fields when the
+source is known; an entry with a `source_url` can then be restored with `-fetch`.
+
 ## Legitimacy policy
 
 The library is only useful if coaches can trust it, so every entry has to meet all of these rules:
@@ -60,7 +90,7 @@ that is not in the future.
 | `publisher_type` | yes | Upper-case constant, for example `WORLD_GOVERNING_BODY`, `CONFEDERATION`, `NATIONAL_ASSOCIATION`, `YOUTH_ASSOCIATION`, `LEAGUE`, `GOVERNMENT_AGENCY`, `OPEN_ACCESS_JOURNAL` |
 | `year` | no | Publication year, or `null` when the publication is undated |
 | `language` | yes | BCP 47 code of the text: `en`, `de`, `nl`, `da`, `id`, `pt-BR` and so on |
-| `source_url` | yes | The exact `https://` URL the file was downloaded from; `-fetch` uses it |
+| `source_url` | yes | The exact `https://` URL the file was downloaded from; `-fetch` uses it. Empty when the source was not recorded, which `verification` must then say |
 | `landing_url` | no | The publisher page that links the file; shown to coaches as the source |
 | `file` | yes | Path relative to this folder, for example `library/fifa/fifa-grassroots-manual.pdf`. It uses forward slashes and has no empty, hidden, `.` or `..` segments |
 | `format` | yes | `pdf`, `html`, `docx`, `txt` or `md`. It must match the file extension (`.htm` is accepted for `html`) |
@@ -113,6 +143,7 @@ go run ./cmd/knowledge-import -actor-email you@example.com -retry-failed
 | `-fetch` | Download missing files over HTTPS only. Downloads are capped at 100 MiB and time out after 5 minutes. A download is kept only when its sha256 and size match the manifest; otherwise nothing is written and the entry fails |
 | `-dry-run` | Validate and report without downloading or writing anything. If the database is reachable, the report also says what an import would do |
 | `-retry-failed` | For entries whose document has status `FAILED`, queue a new indexing version |
+| `-scan` | Catalogue the files in `library/` into the manifest instead of importing (see above); with `-dry-run`, only report |
 
 For each selected entry, the importer does the following:
 

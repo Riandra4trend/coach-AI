@@ -142,9 +142,18 @@ Changing `EMBEDDING_DIMENSIONS` or `GEMINI_EMBEDDING_MODEL` invalidates existing
 federations including PSSI, and open-access sports-science consensus statements) covering every
 age group. `knowledge/manifest.json` records each document's publisher, source URL, checksum, age
 groups and topics; the originals under `knowledge/library/` are git-ignored because they are
-third-party copyrighted works kept for internal reference only. Import them into the global
-library (readable by every academy, citable by the assistant and the curriculum generator) with
-the worker running:
+third-party copyrighted works kept for internal reference only. To add documents, copy them into `knowledge/library/<publisher>/` (PDF, DOCX, HTML,
+TXT or MD) and run, with the stack up:
+
+```bash
+docker compose run --rm knowledge -scan                           # catalogue new files into manifest.json
+docker compose run --rm knowledge -actor-email you@example.com    # upload and queue indexing
+```
+
+The worker then extracts, embeds and indexes each document into the global library (readable by
+every academy, citable by the assistant and the curriculum generator). Embedding runs one batch at
+a time and waits out Gemini's per-minute limit, so a large library takes a while on a free-tier
+key; progress shows on the Knowledge page. The same importer also runs without Docker:
 
 ```bash
 cd services/api

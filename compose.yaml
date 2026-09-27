@@ -112,6 +112,24 @@ services:
       minio:
         condition: service_healthy
 
+  # The library tool, run on demand: docker compose run --rm knowledge -scan
+  # It has Poppler for PDFs and reaches the database and object storage on the compose network.
+  knowledge:
+    profiles: ["tools"]
+    build:
+      context: ./services/api
+      dockerfile: ../../infrastructure/docker/api.Dockerfile
+    entrypoint: ["/app/knowledge-import", "-manifest", "/knowledge/manifest.json"]
+    env_file: [.env]
+    environment: *service-environment
+    volumes:
+      - ./knowledge:/knowledge
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      minio:
+        condition: service_healthy
+
   web:
     build:
       context: ./apps/web
