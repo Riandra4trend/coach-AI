@@ -1,0 +1,147 @@
+/* AI coach chat. Only the theme variables from globals.css are used, so light and dark both work. */
+
+.srOnly {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
+  clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+
+/* Markdown answers ------------------------------------------------------------ */
+
+.markdown { font-size: 0.92rem; line-height: 1.6; color: var(--ink-900); overflow-wrap: anywhere; }
+/* globals.css gives `.message .body` pre-wrap for plain-text messages. Markdown carries its own line
+   structure, so the answer resets it; the extra classes outrank that rule whatever the load order. */
+:global(.message) .markdown:global(.body) { white-space: normal; }
+
+/* Browser margins off (zero specificity beyond .markdown), then one flow rule spaces the blocks. */
+.markdown :where(p, ul, ol, pre, blockquote, figure, dl, dd) { margin: 0; }
+.markdown > * + * { margin-top: 0.7em; }
+.markdown > * + :is(h1, h2, h3, h4, h5, h6) { margin-top: 1.15em; }
+.markdown > :is(h1, h2, h3, h4, h5, h6) + * { margin-top: 0.35em; }
+.markdown :is(h1, h2, h3, h4, h5, h6) { line-height: 1.3; font-weight: 650; color: var(--ink-900); }
+.markdown h1 { font-size: 1.08rem; }
+.markdown h2 { font-size: 1.02rem; }
+.markdown h3 { font-size: 0.96rem; }
+.markdown :is(h4, h5, h6) { font-size: 0.9rem; color: var(--ink-700); }
+.markdown strong { font-weight: 650; }
+/* Tailwind's preflight strips list bullets and link underlines; answers need both back. */
+.markdown a { color: var(--green-600); text-decoration: underline; text-underline-offset: 2px; }
+
+.markdown :is(ul, ol) { padding-left: 1.35em; }
+.markdown ul { list-style: disc; }
+.markdown ol { list-style: decimal; }
+.markdown :is(ul, ol) ul { list-style: circle; }
+.markdown li + li { margin-top: 0.3em; }
+.markdown li > :is(ul, ol) { margin-top: 0.3em; }
+.markdown li > p + * { margin-top: 0.4em; }
+.markdown li::marker { color: var(--ink-500); }
+.markdown :global(.contains-task-list) { list-style: none; padding-left: 0.2em; }
+.markdown input[type="checkbox"] {
+  width: auto; min-height: 0; margin: 0 6px 0 0; vertical-align: -2px; accent-color: var(--green-600);
+}
+
+.markdown blockquote { padding: 2px 0 2px 12px; border-left: 3px solid var(--line); color: var(--ink-700); }
+.markdown hr { border: 0; border-top: 1px solid var(--line); margin: 1.1em 0; }
+.markdown code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.85em;
+  background: var(--surface-3); border-radius: 4px; padding: 0.1em 0.35em;
+}
+.markdown pre {
+  background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 10px 12px; overflow-x: auto;
+}
+.markdown pre code { background: none; padding: 0; font-size: 0.82rem; white-space: pre; overflow-wrap: normal; }
+.markdown :global(.sr-only) {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
+  clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+.markdown section[data-footnotes] { font-size: 0.8rem; color: var(--ink-500); border-top: 1px solid var(--line); padding-top: 8px; }
+.imageAlt { font-style: italic; color: var(--ink-500); }
+
+/* Tables scroll inside the bubble instead of widening it. */
+.tableWrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.tableWrap table { width: 100%; min-width: 0; font-size: 0.84rem; }
+.tableWrap :is(th, td) { padding: 7px 10px; min-width: 6.5rem; overflow-wrap: break-word; }
+.tableWrap tbody tr:nth-child(even) td { background: var(--surface-2); }
+
+/* Citations: [n] superscripts with the source title on hover and keyboard focus. */
+.cite { position: relative; top: -0.45em; margin-left: 1px; font-size: 0.72em; line-height: 0; vertical-align: baseline; }
+/* Two classes, to outrank the underline of `.markdown a`. */
+.cite .citeLink {
+  color: var(--green-600); font-weight: 650; text-decoration: none; padding: 0 1px; border-radius: 3px;
+  font-variant-numeric: tabular-nums;
+}
+.cite .citeLink:hover { background: var(--green-100); color: var(--green-700); }
+.citeTip {
+  position: absolute; left: 50%; bottom: 100%; transform: translate(-50%, -8px); z-index: 3;
+  width: max-content; max-width: min(260px, 70vw); padding: 5px 8px; border-radius: var(--radius);
+  background: var(--ink-900); color: var(--surface); font-size: 0.74rem; font-weight: 500; line-height: 1.35;
+  text-align: left; white-space: normal; overflow-wrap: break-word; pointer-events: none;
+  box-shadow: 0 4px 14px rgb(0 0 0 / 18%); display: none;
+}
+/* display rather than opacity: a hidden tooltip near the edge would still widen the scrolling message list. */
+.cite:hover .citeTip, .cite:focus-within .citeTip { display: block; }
+
+/* Typing indicator while the first words of an answer are on their way. */
+.typing { display: inline-flex; gap: 4px; align-items: center; height: 1.4em; }
+.typing span { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-300); animation: typing 1.2s ease-in-out infinite; }
+.typing span:nth-child(2) { animation-delay: 0.15s; }
+.typing span:nth-child(3) { animation-delay: 0.3s; }
+@keyframes typing {
+  0%, 80%, 100% { opacity: 0.35; transform: translateY(0); }
+  40% { opacity: 1; transform: translateY(-2px); }
+}
+
+/* Links under an answer (drafted session) and its sources. */
+.turnActions { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 8px; }
+.sources { margin-top: 10px; }
+.sources > summary, .planNotes > summary {
+  cursor: pointer; width: fit-content; font-size: 0.78rem; font-weight: 600; color: var(--ink-500);
+}
+.sources > summary:hover, .planNotes > summary:hover { color: var(--ink-900); }
+.sourceList { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.sourceItem { display: flex; gap: 8px; align-items: baseline; }
+.sourceNumber { flex: none; font-size: 0.74rem; font-weight: 700; color: var(--green-600); font-variant-numeric: tabular-nums; }
+.sourceBody { min-width: 0; }
+.sourceBody h4 a { color: var(--ink-900); text-decoration: none; }
+.sourceBody h4 a:hover { color: var(--green-600); text-decoration: underline; }
+.sourceMeta { color: var(--ink-500); font-weight: 500; }
+
+/* Multi-week plan hand-off -------------------------------------------------------- */
+
+.plan {
+  margin-top: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px;
+  border: 1px solid var(--line); border-left: 3px solid var(--green-600); border-radius: var(--radius-lg);
+  background: var(--surface-2);
+}
+.planReady { border-color: var(--green-600); }
+.planHead { display: flex; gap: 10px; align-items: flex-start; }
+.planIcon {
+  flex: none; width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center;
+  background: var(--green-100); color: var(--green-700);
+}
+.planHeading { min-width: 0; }
+.planHeading h3 { font-size: 0.92rem; }
+.planFacts { margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px 14px; }
+.planFacts > div { min-width: 0; }
+.planFacts dt { font-size: 0.7rem; font-weight: 700; color: var(--ink-500); }
+.planFacts dd { margin: 0; font-size: 0.86rem; font-weight: 600; overflow-wrap: anywhere; }
+.planFocus { grid-column: 1 / -1; }
+.planFocus dd { font-weight: 500; }
+.planNotes p { margin-top: 6px; font-size: 0.8rem; color: var(--ink-700); white-space: pre-wrap; overflow-wrap: anywhere; }
+.planActions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.planNote { font-size: 0.82rem; color: var(--ink-700); }
+.planWarnings {
+  font-size: 0.8rem; color: var(--amber); background: var(--amber-bg); border: 1px solid var(--amber);
+  border-radius: var(--radius); padding: 8px 10px;
+}
+.planWarnings ul { margin: 4px 0 0; padding-left: 18px; list-style: disc; }
+.spinner {
+  display: inline-block; width: 12px; height: 12px; margin-right: 8px; vertical-align: -1px; border-radius: 50%;
+  border: 2px solid currentColor; border-right-color: transparent; animation: spin 0.8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .typing span { animation: none; opacity: 0.6; }
+  .spinner { animation-duration: 2.4s; }
+}
