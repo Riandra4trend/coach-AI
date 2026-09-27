@@ -1,0 +1,641 @@
+# Analytics module: team trends, player development, training balance and AI insights, all computed
+# from stored records. Merged into openapi.yaml by the orchestrator; shared components (Org,
+# Forbidden, Unauthorized, Error) are referenced by their names there. Component names defined here
+# are prefixed with "Analytics" so the merge cannot collide.
+#
+# Conventions for every analytics response:
+#   - Every average or rate carries n, the number of records behind it, and its value is null
+#     when n is 0. Counts (played, sessions, ...) are real zeros when nothing happened.
+#   - from/to are calendar dates (YYYY-MM-DD) in the organization's timezone, both inclusive.
+#     Omitted: the last 90 days ending today. Only one given: 90 days from that bound (a
+#     from-only window stops at today). At most 400 days.
+#   - A completed match has both scores recorded, kicks off no later than now, and is neither
+#     CANCELLED nor POSTPONED.
+#   - A training session is dated by its active (non-cancelled) calendar event, else its first
+#     feedback, else its creation time (date_basis CALENDAR | FEEDBACK | CREATED). "Programme"
+#     sessions are APPROVED, SCHEDULED or COMPLETED; drafts, cancelled and archived sessions are
+#     counted by status only.
+paths:
+  /api/v1/organizations/{org}/analytics/team:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { name: team_id, in: query, required: true, schema: { type: string, format: uuid } }
+      - { $ref: "#/components/parameters/AnalyticsFrom" }
+      - { $ref: "#/components/parameters/AnalyticsTo" }
+    get:
+      tags: [analytics]
+      summary: Team record, match series, averages, trend, training load, attendance, balance and development focus
+      description: Requires team:read and access to the team.
+      responses:
+        "200":
+          description: Team analytics for the window
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AnalyticsTeam" }
+        "400": { $ref: "#/components/responses/AnalyticsBadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/organizations/{org}/analytics/players:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { name: team_id, in: query, required: true, schema: { type: string, format: uuid } }
+      - { $ref: "#/components/parameters/AnalyticsFrom" }
+      - { $ref: "#/components/parameters/AnalyticsTo" }
+    get:
+      tags: [analytics]
+      summary: Squad table with match totals, training attendance and latest assessment per player
+      description: |
+        Requires team:read and access to the team. Lists the team's current players (all statuses)
+        ordered by shirt number then name. Match figures come from this team's completed matches in
+        the window; an unused substitute (0 minutes, not started) is recorded but not an appearance.
+      responses:
+        "200":
+          description: Players
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [team, window, recorded_sessions, items]
+                properties:
+                  team: { $ref: "#/components/schemas/AnalyticsTeamRef" }
+                  window: { $ref: "#/components/schemas/AnalyticsWindow" }
+                  recorded_sessions:
+                    type: integer
+                    description: Programme sessions in the window with per-player attendance rows.
+                  items: { type: array, items: { $ref: "#/components/schemas/AnalyticsPlayerRow" } }
+        "400": { $ref: "#/components/responses/AnalyticsBadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/organizations/{org}/analytics/players/{player}:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { name: player, in: path, required: true, schema: { type: string, format: uuid } }
+      - { $ref: "#/components/parameters/AnalyticsFrom" }
+      - { $ref: "#/components/parameters/AnalyticsTo" }
+    get:
+      tags: [analytics]
+      summary: One player's match-by-match series, attendance, assessments, goals and observation counts
+      description: |
+        Requires team:read and access to the player's current team. Matches, attendance and
+        observations are limited to the window and to teams the caller can read (a player who moved
+        up keeps earlier matches for staff of that team). Assessments (newest first, at most 50) and
+        development goals are the player's development record and are not limited to the window.
+        No labels or judgements are computed.
+      responses:
+        "200":
+          description: Player analytics
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AnalyticsPlayerDetail" }
+        "400": { $ref: "#/components/responses/AnalyticsBadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404":
+          description: No such player in this organization
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /api/v1/organizations/{org}/analytics/themes:
+    parameters: [{ $ref: "#/components/parameters/Org" }]
+    get:
+      tags: [analytics]
+      summary: The training-balance keyword classifier, so the interface can explain a classification
+      description: |
+        Requires team:read. Keywords are matched against a session's title and primary objective:
+        text is lower-cased and split on anything that is not a letter or digit; keywords match
+        whole words, and a trailing * matches words starting with that stem. Longer keywords are
+        tried first and consume the words they match (so "counter attack" is Transition and not
+        also Attacking play), neutral phrases are consumed without a theme, a session may belong to
+        several themes, OTHER applies only when no specific theme matched, and a session matching
+        nothing is unclassified.
+      responses:
+        "200":
+          description: Theme catalogue
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [method, fields, neutral_phrases, items]
+                properties:
+                  method: { type: string, const: keyword }
+                  fields: { type: array, items: { type: string }, example: [title, primary_objective] }
+                  neutral_phrases: { type: array, items: { type: string } }
+                  items: { type: array, items: { $ref: "#/components/schemas/AnalyticsTheme" } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/organizations/{org}/analytics/insights:
+    parameters: [{ $ref: "#/components/parameters/Org" }]
+    post:
+      tags: [analytics]
+      summary: AI insights over the team analytics, each tied to the metrics that support it
+      description: |
+        Requires team:read, ai:use and access to the team. Computes the team analytics for the
+        window, sends a flat metrics snapshot (no player or team names) to the assistant, and keeps
+        only insights whose kind is known and whose every metric_key exists in the snapshot; the rest
+        are counted in "dropped". Nothing is stored except an audit entry. Uses the organization's
+        daily AI budget.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AnalyticsInsightsRequest" }
+      responses:
+        "200":
+          description: Insights with the metric snapshot they were based on
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AnalyticsInsights" }
+        "400": { $ref: "#/components/responses/AnalyticsBadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422":
+          description: Nothing is recorded for this team in the window (no completed matches, sessions or curriculum blocks)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: The organization's daily AI budget is spent
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "502":
+          description: The model failed or returned insights that did not match the metrics; the message explains which
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503":
+          description: No Gemini API key is configured on this server
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+components:
+  parameters:
+    AnalyticsFrom:
+      name: from
+      in: query
+      description: First day of the window, YYYY-MM-DD in the organization's timezone (inclusive).
+      schema: { type: string, format: date }
+    AnalyticsTo:
+      name: to
+      in: query
+      description: Last day of the window, YYYY-MM-DD in the organization's timezone (inclusive).
+      schema: { type: string, format: date }
+  responses:
+    AnalyticsBadRequest:
+      description: Invalid team_id, player id, dates, a reversed range, a range over 400 days, or an invalid body
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    AnalyticsWindow:
+      type: object
+      required: [from, to, timezone, days, starts_at, ends_at]
+      properties:
+        from: { type: string, format: date }
+        to: { type: string, format: date }
+        timezone: { type: string, description: IANA zone actually used (UTC if the stored zone cannot be loaded) }
+        days: { type: integer, minimum: 1, maximum: 400 }
+        starts_at: { type: string, format: date-time, description: Local midnight starting "from" }
+        ends_at: { type: string, format: date-time, description: Local midnight after "to" (exclusive) }
+    AnalyticsAverage:
+      type: object
+      required: [value, n]
+      properties:
+        value: { type: [number, "null"] }
+        n: { type: integer, minimum: 0 }
+    AnalyticsRate:
+      type: object
+      description: numerator / denominator x 100, rounded to one decimal; null when the denominator is 0.
+      required: [value, n, numerator, denominator]
+      properties:
+        value: { type: [number, "null"] }
+        n: { type: integer, minimum: 0, description: Records that carried both values }
+        numerator: { type: integer }
+        denominator: { type: integer }
+    AnalyticsTotal:
+      type: object
+      description: Sum over the n records that carried the value; null when none did.
+      required: [value, n]
+      properties:
+        value: { type: [integer, "null"] }
+        n: { type: integer, minimum: 0 }
+    AnalyticsTeamRef:
+      type: object
+      required: [id, name, age_group, level]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        age_group: { type: string }
+        level: { type: string }
+    AnalyticsPlayerRef:
+      type: object
+      required: [id, first_name, last_name, shirt_number, position, status]
+      properties:
+        id: { type: string, format: uuid }
+        first_name: { type: string }
+        last_name: { type: string }
+        shirt_number: { type: [integer, "null"] }
+        position: { type: string }
+        status: { type: string, enum: [AVAILABLE, INJURED, UNAVAILABLE, REHABILITATION, INACTIVE] }
+    AnalyticsRecord:
+      type: object
+      required: [played, won, drawn, lost, goals_for, goals_against, goal_difference, clean_sheets, points, win_rate, points_per_match]
+      properties:
+        played: { type: integer }
+        won: { type: integer }
+        drawn: { type: integer }
+        lost: { type: integer }
+        goals_for: { type: integer }
+        goals_against: { type: integer }
+        goal_difference: { type: integer }
+        clean_sheets: { type: integer }
+        points: { type: integer, description: "3 for a win, 1 for a draw" }
+        win_rate: { $ref: "#/components/schemas/AnalyticsRate" }
+        points_per_match: { $ref: "#/components/schemas/AnalyticsAverage" }
+    AnalyticsMatchPoint:
+      type: object
+      description: One completed match, oldest first. Statistics are null when they were not recorded.
+      required: [id, date, starts_at, opponent, competition, match_type, score_for, score_against, result]
+      properties:
+        id: { type: string, format: uuid }
+        date: { type: string, format: date, description: Kick-off date in the organization's timezone }
+        starts_at: { type: string, format: date-time }
+        opponent: { type: string }
+        competition: { type: string }
+        match_type: { type: string }
+        score_for: { type: integer }
+        score_against: { type: integer }
+        result: { type: string, enum: [W, D, L] }
+        possession: { type: [number, "null"] }
+        passes: { type: [integer, "null"] }
+        passes_completed: { type: [integer, "null"] }
+        pass_completion: { type: [number, "null"], description: Null when no passes were attempted or recorded }
+        shots: { type: [integer, "null"] }
+        shots_on_target: { type: [integer, "null"] }
+        xg: { type: [number, "null"] }
+        progressive_passes: { type: [integer, "null"] }
+        final_third_entries: { type: [integer, "null"] }
+        turnovers: { type: [integer, "null"] }
+        recoveries: { type: [integer, "null"] }
+        duels_won: { type: [integer, "null"] }
+    AnalyticsMatchAverages:
+      type: object
+      description: |
+        Per-match averages over completed matches that recorded the value. pass_completion is pooled
+        (all completed passes / all attempted passes) over matches with at least one pass attempted.
+      required: [goals_for, goals_against, points, possession, pass_completion, shots, shots_on_target, xg, turnovers, final_third_entries, recoveries, duels_won, progressive_passes]
+      properties:
+        goals_for: { $ref: "#/components/schemas/AnalyticsAverage" }
+        goals_against: { $ref: "#/components/schemas/AnalyticsAverage" }
+        points: { $ref: "#/components/schemas/AnalyticsAverage" }
+        possession: { $ref: "#/components/schemas/AnalyticsAverage" }
+        pass_completion: { $ref: "#/components/schemas/AnalyticsAverage" }
+        shots: { $ref: "#/components/schemas/AnalyticsAverage" }
+        shots_on_target: { $ref: "#/components/schemas/AnalyticsAverage" }
+        xg: { $ref: "#/components/schemas/AnalyticsAverage" }
+        turnovers: { $ref: "#/components/schemas/AnalyticsAverage" }
+        final_third_entries: { $ref: "#/components/schemas/AnalyticsAverage" }
+        recoveries: { $ref: "#/components/schemas/AnalyticsAverage" }
+        duels_won: { $ref: "#/components/schemas/AnalyticsAverage" }
+        progressive_passes: { $ref: "#/components/schemas/AnalyticsAverage" }
+    AnalyticsTrend:
+      type: object
+      description: |
+        Compares the most recent k completed matches in the window with the k matches before them,
+        where k = min(5, floor(n / 2)). With fewer than two completed matches the method is
+        insufficient_data, k is 0, recent/previous are null and metrics is empty.
+      required: [method, k, recent, previous, metrics]
+      properties:
+        method: { type: string, enum: [last_k_vs_previous_k, insufficient_data] }
+        k: { type: integer, minimum: 0, maximum: 5 }
+        recent: { oneOf: [{ $ref: "#/components/schemas/AnalyticsTrendSpan" }, { type: "null" }] }
+        previous: { oneOf: [{ $ref: "#/components/schemas/AnalyticsTrendSpan" }, { type: "null" }] }
+        metrics: { type: array, items: { $ref: "#/components/schemas/AnalyticsTrendMetric" } }
+    AnalyticsTrendSpan:
+      type: object
+      required: [from, to, n]
+      properties:
+        from: { type: string, format: date }
+        to: { type: string, format: date }
+        n: { type: integer }
+    AnalyticsTrendMetric:
+      type: object
+      required: [key, label, higher_is_better, recent, previous, change]
+      properties:
+        key: { type: string, enum: [goals_for, goals_against, points, possession, pass_completion, shots, shots_on_target, xg, turnovers, final_third_entries, recoveries, duels_won, progressive_passes] }
+        label: { type: string }
+        higher_is_better: { type: boolean, description: False for goals_against and turnovers }
+        recent: { $ref: "#/components/schemas/AnalyticsAverage" }
+        previous: { $ref: "#/components/schemas/AnalyticsAverage" }
+        change: { type: [number, "null"], description: recent minus previous; null unless both exist }
+    AnalyticsLoadShare:
+      type: object
+      required: [load, sessions, planned_minutes, share_pct]
+      properties:
+        load: { type: string, enum: [LOW, MEDIUM, HIGH, RECOVERY] }
+        sessions: { type: integer }
+        planned_minutes: { type: integer }
+        share_pct: { type: [number, "null"] }
+    AnalyticsWeekLoad:
+      type: object
+      description: |
+        One ISO week (Monday start) in the organization's timezone; every week overlapping the window
+        is listed. srpe_load = sum of RPE x actual minutes from each session's latest feedback; null
+        (with minutes null) when the week has no feedback, which is not the same as no training.
+      required: [week, week_start, programme_sessions, feedback_sessions, minutes, srpe_load, average_rpe]
+      properties:
+        week: { type: string, example: 2026-W38 }
+        week_start: { type: string, format: date }
+        programme_sessions: { type: integer }
+        feedback_sessions: { type: integer }
+        minutes: { type: [integer, "null"] }
+        srpe_load: { type: [integer, "null"] }
+        average_rpe: { $ref: "#/components/schemas/AnalyticsAverage" }
+    AnalyticsPlayerAttendance:
+      type: object
+      description: Attended = PRESENT + LATE; EXCUSED and ABSENT are not attended but reported separately.
+      required: [player, recorded, present, late, excused, absent, rate]
+      properties:
+        player: { $ref: "#/components/schemas/AnalyticsPlayerRef" }
+        recorded: { type: integer }
+        present: { type: integer }
+        late: { type: integer }
+        excused: { type: integer }
+        absent: { type: integer }
+        rate: { $ref: "#/components/schemas/AnalyticsRate" }
+    AnalyticsAttendance:
+      type: object
+      required: [squad_size, average_present, rate_pct, sessions_above_squad, recorded_sessions, players]
+      properties:
+        squad_size: { type: integer, description: "Current players on the team who are not INACTIVE (today's squad, not a historical roster)" }
+        average_present: { $ref: "#/components/schemas/AnalyticsAverage" }
+        rate_pct:
+          allOf: [{ $ref: "#/components/schemas/AnalyticsAverage" }]
+          description: Mean of (players present in feedback / squad_size x 100). Not capped; null when squad_size is 0.
+        sessions_above_squad: { type: integer, description: "Feedback sessions reporting more players than squad_size, usually an incomplete squad list" }
+        recorded_sessions: { type: integer, description: Programme sessions with per-player attendance rows }
+        players:
+          type: array
+          description: Empty when no per-player attendance was recorded in the window; otherwise every current player.
+          items: { $ref: "#/components/schemas/AnalyticsPlayerAttendance" }
+    AnalyticsThemeKey:
+      type: string
+      enum: [BUILD_UP, ATTACKING, FINISHING, ONE_V_ONE, DEFENDING, TRANSITION, SET_PIECES, GOALKEEPING, PHYSICAL, RECOVERY, OTHER]
+    AnalyticsThemeShare:
+      type: object
+      required: [theme, label, sessions, weighted_sessions, share_pct]
+      properties:
+        theme: { $ref: "#/components/schemas/AnalyticsThemeKey" }
+        label: { type: string }
+        sessions: { type: integer, description: Programme sessions that include this theme }
+        weighted_sessions: { type: number, description: A session in k themes adds 1/k to each }
+        share_pct: { type: [number, "null"], description: weighted_sessions / classified x 100; sums to 100 across themes; null when nothing is classified }
+    AnalyticsClassifiedSession:
+      type: object
+      required: [training_id, date, date_basis, title, themes]
+      properties:
+        training_id: { type: string, format: uuid }
+        date: { type: string, format: date }
+        date_basis: { type: string, enum: [CALENDAR, FEEDBACK, CREATED] }
+        title: { type: string }
+        themes: { type: array, items: { $ref: "#/components/schemas/AnalyticsThemeKey" }, description: Empty when unclassified }
+    AnalyticsBalance:
+      type: object
+      required: [method, n, classified, unclassified, themes, recent_sessions, recent_counts]
+      properties:
+        method: { type: string, const: keyword }
+        n: { type: integer, description: Programme sessions in the window }
+        classified: { type: integer }
+        unclassified: { type: integer }
+        themes: { type: array, items: { $ref: "#/components/schemas/AnalyticsThemeShare" }, description: All eleven themes in catalogue order }
+        recent_sessions: { type: array, maxItems: 8, items: { $ref: "#/components/schemas/AnalyticsClassifiedSession" }, description: "Latest programme sessions, newest first" }
+        recent_counts:
+          type: object
+          description: For each theme key, how many of recent_sessions include it (0 when absent)
+          additionalProperties: { type: integer }
+    AnalyticsObjectiveCount:
+      type: object
+      required: [objective, sessions]
+      properties:
+        objective: { type: string, description: Most recent wording; grouping ignores case and spacing }
+        sessions: { type: integer }
+    AnalyticsTraining:
+      type: object
+      required: [sessions, by_status, programme_sessions, delivered_sessions, feedback_sessions, feedback_missing, objective_achieved, average_rpe, load_distribution, weekly_load, weekly_srpe_average, attendance, top_objectives, balance]
+      properties:
+        sessions: { type: integer, description: Sessions of any status dated in the window }
+        by_status:
+          type: object
+          description: Zero-filled counts for DRAFT, APPROVED, SCHEDULED, COMPLETED, CANCELLED, ARCHIVED
+          additionalProperties: { type: integer }
+        programme_sessions: { type: integer }
+        delivered_sessions: { type: integer, description: COMPLETED or with feedback }
+        feedback_sessions: { type: integer }
+        feedback_missing: { type: integer, description: Sessions whose calendar event has ended but have no feedback }
+        objective_achieved: { $ref: "#/components/schemas/AnalyticsRate" }
+        average_rpe: { $ref: "#/components/schemas/AnalyticsAverage" }
+        load_distribution:
+          type: object
+          required: [n, items]
+          properties:
+            n: { type: integer, description: Programme sessions }
+            items: { type: array, items: { $ref: "#/components/schemas/AnalyticsLoadShare" } }
+        weekly_load: { type: array, items: { $ref: "#/components/schemas/AnalyticsWeekLoad" } }
+        weekly_srpe_average: { $ref: "#/components/schemas/AnalyticsAverage" }
+        attendance: { $ref: "#/components/schemas/AnalyticsAttendance" }
+        top_objectives: { type: array, maxItems: 8, items: { $ref: "#/components/schemas/AnalyticsObjectiveCount" } }
+        balance: { $ref: "#/components/schemas/AnalyticsBalance" }
+    AnalyticsDomainShare:
+      type: object
+      required: [domain, label, blocks, overlap_days, share_pct, examples]
+      properties:
+        domain: { type: string, enum: [TECHNICAL, TACTICAL, PHYSICAL, PSYCHOLOGICAL, SOCIAL] }
+        label: { type: string }
+        blocks: { type: integer, description: Blocks with a non-empty focus for this domain }
+        overlap_days: { type: integer, description: Days those blocks overlap the window }
+        share_pct: { type: [number, "null"], description: overlap_days / all domains' overlap days x 100 }
+        examples: { type: array, maxItems: 3, items: { type: string }, description: Distinct focus texts as stored }
+    AnalyticsDevelopmentFocus:
+      type: object
+      description: From curriculum blocks overlapping the window, in this team's ACTIVE or COMPLETED curricula (drafts are unreviewed and archived plans were withdrawn).
+      required: [n, curricula, domains]
+      properties:
+        n: { type: integer, description: Blocks overlapping the window }
+        curricula: { type: integer }
+        domains: { type: array, items: { $ref: "#/components/schemas/AnalyticsDomainShare" } }
+    AnalyticsTeam:
+      type: object
+      required: [team, window, generated_at, record, matches, averages, trend, training, development_focus]
+      properties:
+        team: { $ref: "#/components/schemas/AnalyticsTeamRef" }
+        window: { $ref: "#/components/schemas/AnalyticsWindow" }
+        generated_at: { type: string, format: date-time }
+        record: { $ref: "#/components/schemas/AnalyticsRecord" }
+        matches: { type: array, items: { $ref: "#/components/schemas/AnalyticsMatchPoint" } }
+        averages: { $ref: "#/components/schemas/AnalyticsMatchAverages" }
+        trend: { $ref: "#/components/schemas/AnalyticsTrend" }
+        training: { $ref: "#/components/schemas/AnalyticsTraining" }
+        development_focus: { $ref: "#/components/schemas/AnalyticsDevelopmentFocus" }
+    AnalyticsPlayerSummary:
+      type: object
+      required: [matches_recorded, appearances, starts, minutes, goals, assists, pass_completion, shots, shots_on_target, duels_won_pct, turnovers, recoveries]
+      properties:
+        matches_recorded: { type: integer, description: "Player rows in completed matches, including unused substitutes" }
+        appearances: { type: integer, description: Rows with minutes > 0 or a start }
+        starts: { type: integer }
+        minutes: { type: integer }
+        goals: { type: integer }
+        assists: { type: integer }
+        pass_completion: { $ref: "#/components/schemas/AnalyticsRate" }
+        shots: { $ref: "#/components/schemas/AnalyticsTotal" }
+        shots_on_target: { $ref: "#/components/schemas/AnalyticsTotal" }
+        duels_won_pct: { $ref: "#/components/schemas/AnalyticsRate" }
+        turnovers: { $ref: "#/components/schemas/AnalyticsTotal" }
+        recoveries: { $ref: "#/components/schemas/AnalyticsTotal" }
+    AnalyticsPlayerRow:
+      allOf:
+        - $ref: "#/components/schemas/AnalyticsPlayerSummary"
+        - type: object
+          required: [player, training_attendance, latest_assessment_at]
+          properties:
+            player: { $ref: "#/components/schemas/AnalyticsPlayerRef" }
+            training_attendance: { $ref: "#/components/schemas/AnalyticsRate" }
+            latest_assessment_at: { type: [string, "null"], format: date-time, description: Most recent assessment at any time }
+    AnalyticsPlayerMatch:
+      type: object
+      required: [match_id, team_id, date, starts_at, opponent, score_for, score_against, result, started, minutes, goals, assists]
+      properties:
+        match_id: { type: string, format: uuid }
+        team_id: { type: string, format: uuid }
+        date: { type: string, format: date }
+        starts_at: { type: string, format: date-time }
+        opponent: { type: string }
+        score_for: { type: integer }
+        score_against: { type: integer }
+        result: { type: string, enum: [W, D, L] }
+        started: { type: boolean }
+        minutes: { type: integer }
+        goals: { type: integer }
+        assists: { type: integer }
+        passes: { type: [integer, "null"] }
+        passes_completed: { type: [integer, "null"] }
+        pass_completion: { type: [number, "null"] }
+        progressive_passes: { type: [integer, "null"] }
+        shots: { type: [integer, "null"] }
+        shots_on_target: { type: [integer, "null"] }
+        dribbles: { type: [integer, "null"] }
+        successful_dribbles: { type: [integer, "null"] }
+        duels: { type: [integer, "null"] }
+        duels_won: { type: [integer, "null"] }
+        duels_won_pct: { type: [number, "null"] }
+        recoveries: { type: [integer, "null"] }
+        interceptions: { type: [integer, "null"] }
+        tackles: { type: [integer, "null"] }
+        turnovers: { type: [integer, "null"] }
+    AnalyticsAssessment:
+      type: object
+      description: Domain objects are returned exactly as stored.
+      required: [id, assessed_at, assessor_name, technical, tactical, physical, psychological, social, notes]
+      properties:
+        id: { type: string, format: uuid }
+        assessed_at: { type: string, format: date-time }
+        assessor_name: { type: string }
+        technical: { type: object }
+        tactical: { type: object }
+        physical: { type: object }
+        psychological: { type: object }
+        social: { type: object }
+        notes: { type: string }
+    AnalyticsDevelopmentGoal:
+      type: object
+      required: [id, title, target_date, status, success_metrics, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        target_date: { type: [string, "null"], format: date }
+        status: { type: string }
+        success_metrics: { description: As stored (normally an array of strings) }
+        created_at: { type: string, format: date-time }
+    AnalyticsPlayerDetail:
+      type: object
+      required: [player, window, generated_at, summary, matches, training_attendance, assessments, development_goals, observations]
+      properties:
+        player:
+          allOf:
+            - $ref: "#/components/schemas/AnalyticsPlayerRef"
+            - type: object
+              required: [team_id]
+              properties:
+                team_id: { type: string, format: uuid }
+        window: { $ref: "#/components/schemas/AnalyticsWindow" }
+        generated_at: { type: string, format: date-time }
+        summary: { $ref: "#/components/schemas/AnalyticsPlayerSummary" }
+        matches: { type: array, items: { $ref: "#/components/schemas/AnalyticsPlayerMatch" }, description: Oldest first }
+        training_attendance: { $ref: "#/components/schemas/AnalyticsPlayerAttendance" }
+        assessments: { type: array, maxItems: 50, items: { $ref: "#/components/schemas/AnalyticsAssessment" } }
+        development_goals: { type: array, items: { $ref: "#/components/schemas/AnalyticsDevelopmentGoal" }, description: "ACTIVE first, then by target date" }
+        observations:
+          type: object
+          required: [n, by_category]
+          properties:
+            n: { type: integer, description: Coach observations about this player created in the window }
+            by_category:
+              type: array
+              items:
+                type: object
+                required: [category, count]
+                properties:
+                  category: { type: string }
+                  count: { type: integer }
+    AnalyticsTheme:
+      type: object
+      required: [theme, label, keywords]
+      properties:
+        theme: { $ref: "#/components/schemas/AnalyticsThemeKey" }
+        label: { type: string }
+        keywords: { type: array, items: { type: string }, description: English and Indonesian; a trailing * is a word-stem match }
+    AnalyticsInsightsRequest:
+      type: object
+      required: [team_id]
+      additionalProperties: false
+      properties:
+        team_id: { type: string, format: uuid }
+        from: { type: string, format: date }
+        to: { type: string, format: date }
+    AnalyticsMetricValue:
+      type: object
+      required: [label, value, n]
+      properties:
+        label: { type: string }
+        value: { type: [number, "null"] }
+        n: { type: integer }
+    AnalyticsInsight:
+      type: object
+      required: [title, detail, metric_keys, kind, suggested_action]
+      properties:
+        title: { type: string, maxLength: 161 }
+        detail: { type: string }
+        metric_keys: { type: array, minItems: 1, items: { type: string }, description: Every key exists in the response's metrics object }
+        kind: { type: string, enum: [STRENGTH, DEVELOPMENT_AREA, IMBALANCE, DATA_GAP] }
+        suggested_action: { type: string }
+    AnalyticsInsights:
+      type: object
+      required: [team, window, generated_at, insights, dropped, metrics]
+      properties:
+        team: { $ref: "#/components/schemas/AnalyticsTeamRef" }
+        window: { $ref: "#/components/schemas/AnalyticsWindow" }
+        generated_at: { type: string, format: date-time }
+        insights: { type: array, maxItems: 8, items: { $ref: "#/components/schemas/AnalyticsInsight" } }
+        dropped: { type: integer, description: Model insights discarded for citing unknown metrics or an unknown kind }
+        metrics:
+          type: object
+          description: |
+            The snapshot the model saw, keyed by dotted metric name, for example record.played,
+            avg.pass_completion, trend.shots.change (only when a trend exists), training.feedback_missing,
+            training.load.high.share_pct, training.srpe.weekly_average, attendance.rate_pct,
+            balance.build_up.share_pct, balance.finishing.recent_sessions, development.technical.share_pct.
+          additionalProperties: { $ref: "#/components/schemas/AnalyticsMetricValue" }
