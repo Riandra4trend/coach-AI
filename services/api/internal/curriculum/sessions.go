@@ -216,6 +216,122 @@ func (s *Service) unlinkSession(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// Approving the curriculum's sessions together -----------------------------------
+
+type reviewedSession struct {
+	ID      string `json:"id"`
+	Version int    `json:"version"`
+}
+
+// approveSessions approves several DRAFT sessions of one curriculum in one transaction. Each
+// entry quotes the version the coach reviewed, as single approval does, so a session edited in
+// the meantime is never approved unseen; any refusal approves nothing.
+func (s *Service) approveSessions(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Sessions []reviewedSession `json:"sessions"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	if len(in.Sessions) == 0 || len(in.Sessions) > maxSlots {
+		respond(w, r, fail(400, fmt.Sprintf("List between 1 and %d sessions to approve.", maxSlots)))
+		return
+	}
+	ids := make([]string, 0, len(in.Sessions))
+	seen := map[string]bool{}
+	for index, item := range in.Sessions {
+		label := fmt.Sprintf("Session %d", index+1)
+		switch {
+		case !auth.ValidID(item.ID):
+			respond(w, r, fail(400, label+" needs a training session id."))
+			return
+		case item.Version < 1:
+			respond(w, r, fail(400, label+" needs the version you reviewed."))
+			return
+		case seen[item.ID]:
+			respond(w, r, fail(400, label+" repeats a session that is already in this request."))
+			return
+		}
+		seen[item.ID] = true
+		ids = append(ids, item.ID)
+	}
+	p := auth.Current(r.Context())
+	approved := make([]training.Session, 0, len(ids))
+	if s.run(w, r, func(tx pgx.Tx) error {
+		ctx := r.Context()
+		// Locking the curriculum serialises this with linking and unlinking its sessions.
+		c, err := loadCurriculum(ctx, tx, chi.URLParam(r, "curriculum"), true)
+		if err != nil {
+			return err
+		}
+		if err := editable(c); err != nil {
+			return err
+		}
+		for index, item := range in.Sessions {
+			var title, status string
+			var version int
+			err := tx.QueryRow(ctx, `SELECT t.title,t.status,t.version FROM curriculum_session_templates l
+			 JOIN curriculum_blocks b ON b.organization_id=l.organization_id AND b.id=l.block_id
+			 JOIN training_sessions t ON t.organization_id=l.organization_id AND t.id=l.training_id
+			 WHERE l.organization_id=$1 AND b.curriculum_id=$2 AND l.training_id=$3 FOR UPDATE OF t`,
+				c.OrganizationID, c.ID, item.ID).Scan(&title, &status, &version)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fail(400, fmt.Sprintf("Session %d is not part of this curriculum.", index+1))
+			}
+			if err != nil {
+				return err
+			}
+			if status != "DRAFT" {
+				return fail(409, fmt.Sprintf("%q is %s; only draft sessions can be approved. Reload the curriculum.", title, strings.ToLower(status)))
+			}
+			if version != item.Version {
+				return fail(409, fmt.Sprintf("%q changed since you reviewed it. Reload before approving.", title))
+			}
+		}
+		rows, err := tx.Query(ctx, `UPDATE training_sessions SET status='APPROVED',version=version+1,updated_at=now()
+		 WHERE organization_id=$1 AND id=ANY($2::uuid[]) RETURNING `+training.Columns, c.OrganizationID, ids)
+		if err != nil {
+			return err
+		}
+		byID := map[string]training.Session{}
+		for rows.Next() {
+			session, err := training.Scan(rows)
+			if err != nil {
+				rows.Close()
+				return err
+			}
+			byID[session.ID] = session
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, id := range ids {
+			session := byID[id]
+			approved = append(approved, session)
+			if err := audit(ctx, tx, "training.approved", "training_session", id, map[string]any{
+				"version": session.Version, "curriculum_id": c.ID,
+			}); err != nil {
+				return err
+			}
+		}
+		body := fmt.Sprintf("%d sessions of %q are approved and ready to schedule.", len(ids), c.Title)
+		if len(ids) == 1 {
+			body = fmt.Sprintf("%q is approved and ready to schedule.", approved[0].Title)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO notifications(id,organization_id,user_id,title,body,href) VALUES($1,$2,$3,$4,$5,$6)`,
+			store.NewID(), c.OrganizationID, p.UserID, "Sessions approved", body, "/curriculum/"+c.ID+"/schedule"); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE curricula SET updated_at=now() WHERE organization_id=$1 AND id=$2`, c.OrganizationID, c.ID); err != nil {
+			return err
+		}
+		return audit(ctx, tx, "curriculum.sessions_approved", "curriculum", c.ID, map[string]any{"training_ids": ids})
+	}) {
+		httpx.JSON(w, 200, map[string]any{"items": approved})
+	}
+}
+
 // Drafting a session for an outline ---------------------------------------------
 
 const sessionSystem = `You are an evidence-informed football (soccer) coaching assistant inside a coaching platform. You draft one practical training session that delivers a planned outline from the team's curriculum.

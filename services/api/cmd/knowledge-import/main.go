@@ -53,7 +53,7 @@ func parseFlags(args []string, output io.Writer) (options, error) {
 	flags.StringVar(&only, "only", "", "comma-separated manifest ids to import; default is every entry")
 	flags.BoolVar(&o.fetch, "fetch", false, "download missing originals from source_url and keep them only if the sha256 matches")
 	flags.BoolVar(&o.dryRun, "dry-run", false, "validate and report what would happen without downloading or writing anything")
-	flags.BoolVar(&o.retryFailed, "retry-failed", false, "queue a new indexing version for documents whose indexing FAILED")
+	flags.BoolVar(&o.retryFailed, "retry-failed", false, "queue a new indexing version for documents whose indexing FAILED or that are searchable by keyword only (KEYWORD_ONLY)")
 	flags.BoolVar(&o.scan, "scan", false, "catalogue every file in the library folder into the manifest (with -dry-run, only report); imports nothing")
 	if err := flags.Parse(args); err != nil {
 		return o, err

@@ -211,6 +211,8 @@ func TestDecide(t *testing.T) {
 		{"renamed file, same bytes", changed(func(e *existing) { e.ObjectKey = keyPrefix(d.ID) + d.SHA256 + "/old-name.md" }), false, actionSkip},
 		{"failed without retry", changed(func(e *existing) { e.Status = "FAILED" }), false, actionSkip},
 		{"failed with retry", changed(func(e *existing) { e.Status = "FAILED" }), true, actionRequeue},
+		{"keyword only without retry", changed(func(e *existing) { e.Status = "KEYWORD_ONLY" }), false, actionSkip},
+		{"keyword only with retry", changed(func(e *existing) { e.Status = "KEYWORD_ONLY" }), true, actionRequeue},
 		{"processed with retry", []existing{current}, true, actionSkip},
 		{"title changed", changed(func(e *existing) { e.Title = "Old title" }), false, actionMetadata},
 		{"year removed", changed(func(e *existing) { e.Year = nil }), false, actionMetadata},

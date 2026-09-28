@@ -149,7 +149,9 @@ func (s *Service) postMessage(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 	defer cancel()
 
-	tc := &toolContext{service: s, principal: p, teamID: conversation.TeamID, conversationID: conversation.ID}
+	// citations starts empty rather than nil: it is sent and stored as JSON, where a turn without
+	// sources must read [] and not null.
+	tc := &toolContext{service: s, principal: p, teamID: conversation.TeamID, conversationID: conversation.ID, citations: []rag.Citation{}}
 	var usage []Usage
 
 	intent, classifyUsage, err := s.classify(ctx, in.Message, teamContext)

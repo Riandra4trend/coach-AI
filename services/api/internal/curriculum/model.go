@@ -64,6 +64,8 @@ type LinkedSession struct {
 	EventID         *string    `json:"event_id"`
 	ScheduledAt     *time.Time `json:"scheduled_at"`
 	LinkedAt        time.Time  `json:"linked_at"`
+	// Version is the training session's version, which approving it must quote.
+	Version int `json:"version"`
 }
 
 type Block struct {
@@ -234,7 +236,7 @@ func loadBlocks(ctx context.Context, tx pgx.Tx, orgID, curriculumID string) ([]B
 // A training has at most one non-cancelled calendar event, so the join cannot duplicate rows.
 func loadLinkedSessions(ctx context.Context, tx pgx.Tx, orgID, curriculumID, trainingID string) ([]LinkedSession, error) {
 	rows, err := tx.Query(ctx, `SELECT t.id::text,l.block_id::text,t.title,t.status,t.training_load,t.duration_minutes,
-	 l.outline_index,e.id::text,e.starts_at,l.created_at
+	 l.outline_index,e.id::text,e.starts_at,l.created_at,t.version
 	 FROM curriculum_session_templates l
 	 JOIN curriculum_blocks b ON b.organization_id=l.organization_id AND b.id=l.block_id
 	 JOIN training_sessions t ON t.organization_id=l.organization_id AND t.id=l.training_id
@@ -249,7 +251,7 @@ func loadLinkedSessions(ctx context.Context, tx pgx.Tx, orgID, curriculumID, tra
 	for rows.Next() {
 		var item LinkedSession
 		if err := rows.Scan(&item.ID, &item.BlockID, &item.Title, &item.Status, &item.TrainingLoad, &item.DurationMinutes,
-			&item.OutlineIndex, &item.EventID, &item.ScheduledAt, &item.LinkedAt); err != nil {
+			&item.OutlineIndex, &item.EventID, &item.ScheduledAt, &item.LinkedAt, &item.Version); err != nil {
 			return nil, err
 		}
 		items = append(items, item)

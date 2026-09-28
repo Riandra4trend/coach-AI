@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"google.golang.org/genai"
+
+	"github.com/football-coach-ai/api/internal/rag"
 )
 
 // Gemini returns 503 "high demand" and 429 per-model quota errors often enough, especially on
@@ -89,6 +91,61 @@ func retryable(err error) (sameModel, nextModel bool) {
 		}
 	}
 	return false, false
+}
+
+// embedPauses spaces out the retries of a refused embedding batch, long enough in total for a
+// per-minute quota window to pass. The embedding model has no fallback: another model's vectors
+// would not match the index.
+var embedPauses = []time.Duration{10 * time.Second, 20 * time.Second, 40 * time.Second, 60 * time.Second, 60 * time.Second, 60 * time.Second}
+
+// patiently retries background work that the API refused for quota (429) or load (5xx or a
+// dropped connection), pausing longer each time; any other error returns at once. A daily quota
+// returns at once too, marked with rag.ErrDailyQuota, because no pause short of its reset helps.
+// A coach waiting for an answer is served by the model fallback instead, so only indexing uses it.
+func patiently[T any](ctx context.Context, call func() (T, error)) (T, error) {
+	for attempt := 0; ; attempt++ {
+		value, err := call()
+		if err != nil && dailyQuota(err) {
+			return value, fmt.Errorf("%w: %w", rag.ErrDailyQuota, err)
+		}
+		if err == nil || attempt == len(embedPauses) || !quotaOrLoad(err) {
+			return value, err
+		}
+		slog.WarnContext(ctx, "gemini refused an embedding batch, retrying after a pause",
+			"attempt", attempt+1, "wait", embedPauses[attempt].String(), "error", shortError(err))
+		if err := pause(ctx, embedPauses[attempt]); err != nil {
+			return value, err
+		}
+	}
+}
+
+// dailyQuota reports a 429 for a quota that resets once a day. Google names the quota in the
+// error's QuotaFailure details, for example EmbedContentRequestsPerDayPerUserPerProjectPerModel-
+// FreeTier; the retry delay it suggests alongside is only seconds.
+func dailyQuota(err error) bool {
+	var api genai.APIError
+	if !errors.As(err, &api) || api.Code != 429 {
+		return false
+	}
+	for _, detail := range api.Details {
+		violations, _ := detail["violations"].([]any)
+		for _, item := range violations {
+			violation, _ := item.(map[string]any)
+			if id, _ := violation["quotaId"].(string); strings.Contains(id, "PerDay") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func quotaOrLoad(err error) bool {
+	var api genai.APIError
+	if errors.As(err, &api) && api.Code == 429 {
+		return true
+	}
+	sameModel, _ := retryable(err)
+	return sameModel
 }
 
 func markUnavailable(model string, err error) {

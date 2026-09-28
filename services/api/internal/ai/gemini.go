@@ -3,9 +3,7 @@ package ai
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"log/slog"
 	"math"
 	"strings"
 	"time"
@@ -107,18 +105,16 @@ func (g *Gemini) EmbedQuery(ctx context.Context, text string) ([]float32, error)
 	return vectors[0], nil
 }
 
-// embedWaits are the pauses before each retry of a batch that hit a rate limit or an
-// overloaded model. A long document embeds in many batches, and on a free-tier key a bulk
-// import reaches the per-minute limit within seconds; waiting it out keeps the batches already
-// embedded instead of failing the document and starting it again later.
-var embedWaits = []time.Duration{10 * time.Second, 20 * time.Second, 40 * time.Second, 60 * time.Second, 60 * time.Second, 60 * time.Second}
-
 // documentBatches lets one document batch at a time, with its retries, reach the embedding API
 // from this process. Every document being indexed shares the key's per-minute token limit, so
 // batches sent in parallel only collide and back off in step. Query embeddings for the chat do
 // not wait here.
 var documentBatches = make(chan struct{}, 1)
 
+// EmbedDocuments embeds a document's chunks for indexing. A long manual needs many batches in a
+// row, and a free-tier key's per-minute token limit refuses the later ones, so each batch waits
+// out quota and overload errors: failing instead would restart the document from its first batch
+// on every retry and never finish.
 func (g *Gemini) EmbedDocuments(ctx context.Context, texts []string) ([][]float32, error) {
 	const batch = 32
 	all := make([][]float32, 0, len(texts))
@@ -139,26 +135,9 @@ func (g *Gemini) embedBatch(ctx context.Context, texts []string) ([][]float32, e
 		return nil, ctx.Err()
 	}
 	defer func() { <-documentBatches }()
-	vectors, err := g.embed(ctx, texts, "RETRIEVAL_DOCUMENT")
-	for attempt := 0; err != nil && attempt < len(embedWaits) && embedRetryable(err); attempt++ {
-		slog.WarnContext(ctx, "embedding batch failed, retrying", "attempt", attempt+1, "wait", embedWaits[attempt].String(),
-			"error", shortError(err))
-		if waitErr := pause(ctx, embedWaits[attempt]); waitErr != nil {
-			return nil, err
-		}
-		vectors, err = g.embed(ctx, texts, "RETRIEVAL_DOCUMENT")
-	}
-	return vectors, err
-}
-
-// embedRetryable is a quota (429) or server-side failure; a request the API rejects outright is not.
-func embedRetryable(err error) bool {
-	var api genai.APIError
-	if errors.As(err, &api) {
-		return api.Code == 429 || api.Code >= 500
-	}
-	sameModel, _ := retryable(err)
-	return sameModel || errors.Is(err, context.DeadlineExceeded)
+	// patiently waits out per-minute limits and returns at once, marked rag.ErrDailyQuota, when
+	// the day's quota is spent, so the worker can sleep until the reset instead.
+	return patiently(ctx, func() ([][]float32, error) { return g.embed(ctx, texts, "RETRIEVAL_DOCUMENT") })
 }
 
 func usageOf(model string, response *genai.GenerateContentResponse) Usage {

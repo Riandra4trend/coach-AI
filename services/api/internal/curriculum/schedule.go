@@ -46,6 +46,7 @@ type Preview struct {
 	Slots            []Slot       `json:"slots"`
 	Unplaced         []Unplaced   `json:"unplaced"`
 	SkippedDays      []SkippedDay `json:"skipped_days"`
+	MatchDays        []MatchDay   `json:"match_days"`
 }
 
 // scheduleData is the database state both preview and confirm check against.
@@ -254,6 +255,7 @@ func (s *Service) previewSchedule(w http.ResponseWriter, r *http.Request) {
 		preview = Preview{
 			CurriculumID: c.ID, Version: c.Version, CurriculumStatus: c.Status, Timezone: data.location.String(),
 			StartTime: start.String(), Location: in.Location, Slots: plan.Slots, Unplaced: plan.Unplaced, SkippedDays: plan.Skipped,
+			MatchDays: matchDayList(data.matchDays),
 		}
 		if in.FacilityID != "" {
 			preview.FacilityID = &in.FacilityID

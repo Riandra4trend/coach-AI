@@ -12,6 +12,8 @@ export type Outline = { title: string; objective: string; training_load: Trainin
 export type LinkedSession = {
   id: string; block_id: string; title: string; status: Training["status"]; training_load: string;
   duration_minutes: number; outline_index: number | null; event_id: string | null; scheduled_at: string | null; linked_at: string;
+  /** The training session's version, quoted when approving it. */
+  version: number;
 };
 export type FocusKey = "technical_focus" | "tactical_focus" | "physical_focus" | "psychological_focus" | "social_focus";
 export type Block = {
@@ -49,10 +51,11 @@ export type Unplaced = {
   training_status: string; reason: "NOT_APPROVED" | "NO_TRAINING_DAY" | "UNAVAILABLE" | "COMPLETED"; message: string;
 };
 export type SkippedDay = { date: string; weekday: string; reason: "MATCH_DAY" | "SKIP_DATE"; detail: string };
+export type MatchDay = { date: string; weekday: string; detail: string };
 export type SchedulePreview = {
   curriculum_id: string; version: number; curriculum_status: CurriculumStatus; timezone: string; start_time: string;
   facility_id: string | null; location: string; can_confirm: boolean; notice: string;
-  slots: Slot[]; unplaced: Unplaced[]; skipped_days: SkippedDay[];
+  slots: Slot[]; unplaced: Unplaced[]; skipped_days: SkippedDay[]; match_days: MatchDay[];
 };
 export type ScheduleResult = { items: CalendarEvent[]; warnings: string[] };
 
@@ -112,6 +115,19 @@ export function statusTone(status: string): string {
   return "";
 }
 export function originLabel(origin: string): string { return origin === "AI_GENERATED" ? "AI draft" : "Coach"; }
+
+/** A cancelled or archived session no longer fills its outline; the server lets a new one take its place. */
+export function liveSession(session: LinkedSession): boolean { return session.status !== "CANCELLED" && session.status !== "ARCHIVED"; }
+
+export type OutlineTarget = { block: Block; index: number; outline: Outline };
+/** Outlines without a live session, in block order: what drafting every session would draft. */
+export function emptyOutlines(blocks: Block[]): OutlineTarget[] {
+  return blocks.flatMap((block) => {
+    const taken = new Set(block.sessions.filter(liveSession).map((session) => session.outline_index));
+    return block.session_outlines.flatMap((outline, index) => (taken.has(index) ? [] : [{ block, index, outline }]));
+  });
+}
+export function sessionCount(count: number): string { return count === 1 ? "1 session" : `${count} sessions`; }
 export function loadLabel(load: string): string { return load ? load.charAt(0) + load.slice(1).toLowerCase() : ""; }
 
 // Calendar dates ------------------------------------------------------------------

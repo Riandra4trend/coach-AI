@@ -30,7 +30,7 @@ type action string
 const (
 	actionImport   action = "import"   // no live global document for this id yet
 	actionVersion  action = "version"  // the id exists with a different sha256
-	actionRequeue  action = "requeue"  // same bytes, indexing failed, -retry-failed given
+	actionRequeue  action = "requeue"  // same bytes, indexing failed or has no vectors, -retry-failed given
 	actionMetadata action = "metadata" // same bytes, title/publisher/year/source changed
 	actionSkip     action = "skip"     // already imported exactly as recorded
 )
@@ -65,7 +65,8 @@ func decide(d Document, found []existing, retryFailed bool) (action, *existing, 
 	switch {
 	case keyHash(e.ObjectKey) != d.SHA256:
 		return actionVersion, &e, nil
-	case retryFailed && e.Status == "FAILED":
+	// A keyword-only document was stored without vectors, for example before GEMINI_API_KEY was set.
+	case retryFailed && (e.Status == "FAILED" || e.Status == knowledge.StatusKeywordOnly):
 		return actionRequeue, &e, nil
 	case e.Title != d.Title || e.Author != d.Publisher || e.Source != d.source() || !sameYear(e.Year, d.Year):
 		return actionMetadata, &e, nil

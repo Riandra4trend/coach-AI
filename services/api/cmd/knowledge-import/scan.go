@@ -162,7 +162,7 @@ func scanLibrary(ctx context.Context, manifestFile string, today time.Time) (Man
 	}
 	if !hasTool("pdftotext") && slices.ContainsFunc(files, func(file string) bool { return formatOf(file) == "pdf" }) {
 		return Manifest{}, nil, errors.New("reading PDFs needs Poppler's pdftotext: run the scan in Docker " +
-			"(docker compose run --rm knowledge -scan) or install Poppler (brew install poppler)")
+			"(docker compose run --rm knowledge-import -scan) or install Poppler (brew install poppler)")
 	}
 
 	byFile := map[string]int{}

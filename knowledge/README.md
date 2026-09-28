@@ -27,8 +27,8 @@ The quickest route needs no hand-written manifest entry:
 1. Copy the file into `library/<publisher>/`, for example `library/fifa/fifa-grassroots-manual.pdf`.
    PDF, DOCX, HTML, TXT and MD are indexed; a descriptive file name becomes the title when the
    file carries no usable title of its own. Anything else is reported as unsupported.
-2. Catalogue it: `docker compose run --rm knowledge -scan` (add `-dry-run` to only report).
-3. Import it: `docker compose run --rm knowledge -actor-email you@example.com`.
+2. Catalogue it: `docker compose run --rm knowledge-import -scan` (add `-dry-run` to only report).
+3. Import it: `docker compose run --rm knowledge-import -actor-email you@example.com`.
 
 The `knowledge` service is a Compose tool (profile `tools`) built from the API image, so it has
 Poppler for PDFs and reaches the database and object storage on the Compose network. The worker
@@ -142,7 +142,7 @@ go run ./cmd/knowledge-import -actor-email you@example.com -retry-failed
 | `-only` | Comma-separated ids; unknown ids stop the run |
 | `-fetch` | Download missing files over HTTPS only. Downloads are capped at 100 MiB and time out after 5 minutes. A download is kept only when its sha256 and size match the manifest; otherwise nothing is written and the entry fails |
 | `-dry-run` | Validate and report without downloading or writing anything. If the database is reachable, the report also says what an import would do |
-| `-retry-failed` | For entries whose document has status `FAILED`, queue a new indexing version |
+| `-retry-failed` | For entries whose document has status `FAILED` or `KEYWORD_ONLY`, queue a new indexing version |
 | `-scan` | Catalogue the files in `library/` into the manifest instead of importing (see above); with `-dry-run`, only report |
 
 For each selected entry, the importer does the following:
@@ -156,10 +156,13 @@ For each selected entry, the importer does the following:
 6. In one platform-administration transaction, writes the document row, its `document_versions`
    row and the `knowledge_ingest` job.
 
-The worker (`go run ./cmd/worker`) then extracts, chunks, embeds and indexes the document into the
-shared global collection. The status moves from `QUEUED` through `PROCESSING` to `PROCESSED`, or to
-`FAILED` or `OCR_REQUIRED`. Indexing needs `GEMINI_API_KEY`, `CHROMA_URL` and object storage on
-the worker. PDF extraction also needs Poppler's `pdftotext`.
+The worker (`go run ./cmd/worker`) then extracts and chunks the document, which makes it searchable
+by keyword at once, and embeds and indexes it into the shared global collection. The status moves
+from `QUEUED` through `PROCESSING` to `PROCESSED`, or to `FAILED` or `OCR_REQUIRED`. A document whose
+chunks are stored but whose vectors are still missing shows `KEYWORD_ONLY`: `GEMINI_API_KEY` or
+`CHROMA_URL` is not set, or an embedding quota refused it. The worker adds the vectors later, and when
+the daily quota is used up it waits for the reset. Object storage is required on the worker, and PDF
+extraction needs Poppler's `pdftotext`.
 
 The command prints one line per entry and a summary:
 
@@ -168,7 +171,7 @@ The command prints one line per entry and a summary:
 | `imported` | No live global document had this id; version 1 is queued |
 | `new version` | The id exists with a different sha256. The document now points at the new original and the next version is queued. The previous version keeps answering until the new one is fully indexed, and the previous original stays in storage |
 | `metadata updated` | Same bytes, but the title, publisher, year or source line changed. Updated in place, without re-indexing |
-| `requeued` | Same bytes, status `FAILED`, and `-retry-failed` given |
+| `requeued` | Same bytes, status `FAILED` or `KEYWORD_ONLY`, and `-retry-failed` given |
 | `skipped` | Already imported with this sha256, or `text_extractable` is `false` |
 | `failed` | Invalid entry, missing file, checksum mismatch, wrong file type, or a storage or database error. The reason is printed |
 | `would …`, `valid` | Dry-run results; `valid` means the database could not be checked |
