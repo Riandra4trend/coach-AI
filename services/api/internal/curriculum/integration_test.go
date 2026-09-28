@@ -512,7 +512,8 @@ func TestIntegrationLinkPreviewAndConfirm(t *testing.T) {
 	}
 	var linked LinkedSession
 	assistant.do("POST", path+"/blocks/"+c.Blocks[0].ID+"/sessions", map[string]any{"training_id": t1, "outline_index": 0}, 201, &linked)
-	if linked.ID != t1 || linked.BlockID != c.Blocks[0].ID || linked.OutlineIndex == nil || *linked.OutlineIndex != 0 || linked.Status != "APPROVED" {
+	if linked.ID != t1 || linked.BlockID != c.Blocks[0].ID || linked.OutlineIndex == nil || *linked.OutlineIndex != 0 || linked.Status != "APPROVED" ||
+		linked.Version < 1 {
 		t.Fatalf("unexpected link: %+v", linked)
 	}
 	link(0, t4, 1, 201)
@@ -588,6 +589,15 @@ func TestIntegrationLinkPreviewAndConfirm(t *testing.T) {
 	}
 	if skipped["2026-10-08"] != "SKIP_DATE" || skipped["2026-10-20"] != "MATCH_DAY" {
 		t.Fatalf("expected the holiday and the friendly as skipped days: %+v", preview.SkippedDays)
+	}
+	// Match days are listed whether or not they fall on a training day: the Wednesday match too.
+	fixtures := map[string]string{}
+	for _, day := range preview.MatchDays {
+		fixtures[day.Date] = day.Detail
+	}
+	if len(preview.MatchDays) != 2 || !strings.Contains(fixtures["2026-10-14"], "Rivals FC") || !strings.Contains(fixtures["2026-10-20"], "Friendly vs Academy B") ||
+		preview.MatchDays[0].Weekday != "WEDNESDAY" {
+		t.Fatalf("expected the match and the friendly as match days: %+v", preview.MatchDays)
 	}
 	var withFacility Preview
 	head.do("POST", path+"/schedule/preview", map[string]any{"start_time": "17:30", "facility_id": f.facility}, 200, &withFacility)
@@ -678,6 +688,84 @@ func TestIntegrationLinkPreviewAndConfirm(t *testing.T) {
 		t.Fatalf("unexpected unlink response: %v", unlinked)
 	}
 	assistant.do("DELETE", path+"/blocks/"+c.Blocks[0].ID+"/sessions/"+t1, nil, 404, nil)
+}
+
+func TestIntegrationApproveSessionsTogether(t *testing.T) {
+	f := newFixture(t, openStore(t))
+	svc := newService(t, f, nil, 100)
+	head, assistant := f.as(t, svc, "HEAD_COACH"), f.as(t, svc, "ASSISTANT_COACH")
+
+	var c Detail
+	head.do("POST", "/curricula", threeWeeks(f.team), 201, &c)
+	path := "/curricula/" + c.ID
+	d1 := f.training(t, f.team, "Half-turn receiving", "MEDIUM", "DRAFT")
+	d2 := f.training(t, f.team, "Rondos", "LOW", "DRAFT")
+	ready := f.training(t, f.team, "Passing lanes", "HIGH", "APPROVED")
+	loose := f.training(t, f.team, "Not in this plan", "LOW", "DRAFT")
+	for _, link := range []struct {
+		block    int
+		training string
+	}{{0, d1}, {0, d2}, {1, ready}} {
+		head.do("POST", fmt.Sprintf("%s/blocks/%s/sessions", path, c.Blocks[link.block].ID), map[string]any{"training_id": link.training}, 201, nil)
+	}
+	var detail Detail
+	head.do("GET", path, nil, 200, &detail)
+	versions := map[string]int{}
+	for _, block := range detail.Blocks {
+		for _, session := range block.Sessions {
+			versions[session.ID] = session.Version
+		}
+	}
+	if len(versions) != 3 || versions[d1] < 1 || versions[d2] < 1 {
+		t.Fatalf("linked sessions carry their training version: %v", versions)
+	}
+	entry := func(id string, version int) map[string]any { return map[string]any{"id": id, "version": version} }
+	approve := func(as client, want int, sessions ...map[string]any) []byte {
+		return as.do("POST", path+"/sessions/approve", map[string]any{"sessions": sessions}, want, nil)
+	}
+
+	approve(assistant, 403, entry(d1, versions[d1]))
+	head.do("POST", path+"/sessions/approve", map[string]any{"sessions": []any{}}, 400, nil)
+	expectError(t, approve(head, 400, entry(d1, versions[d1]), entry(d1, versions[d1])), "repeats")
+	expectError(t, approve(head, 400, entry(d1, 0)), "version you reviewed")
+	// All or nothing: a stale version, a session outside the curriculum or one that is no
+	// longer a draft refuses the whole request, naming the session.
+	expectError(t, approve(head, 409, entry(d1, versions[d1]), entry(d2, versions[d2]+1)), `"Rondos" changed since you reviewed it`)
+	expectError(t, approve(head, 400, entry(d1, versions[d1]), entry(loose, 1)), "not part of this curriculum")
+	expectError(t, approve(head, 409, entry(d1, versions[d1]), entry(ready, versions[ready])), "only draft sessions")
+	if n := f.count(t, `SELECT count(*) FROM training_sessions WHERE organization_id=$1 AND id = ANY($2::uuid[]) AND status='DRAFT'`, f.org, []string{d1, d2}); n != 2 {
+		t.Fatalf("a refused request must approve nothing, but only %d of 2 sessions are still drafts", n)
+	}
+
+	var result struct {
+		Items []training.Session `json:"items"`
+	}
+	head.do("POST", path+"/sessions/approve", map[string]any{"sessions": []any{entry(d2, versions[d2]), entry(d1, versions[d1])}}, 200, &result)
+	if len(result.Items) != 2 || result.Items[0].ID != d2 || result.Items[1].ID != d1 {
+		t.Fatalf("approved sessions come back in request order: %+v", result.Items)
+	}
+	for _, session := range result.Items {
+		if session.Status != "APPROVED" || session.Version != versions[session.ID]+1 {
+			t.Fatalf("each session is approved at a new version: %+v", session)
+		}
+	}
+	if n := f.count(t, `SELECT count(*) FROM audit_logs WHERE organization_id=$1 AND action='training.approved' AND resource_id = ANY($2::text[])`, f.org, []string{d1, d2}); n != 2 {
+		t.Fatalf("each approval is audited like a single one, got %d", n)
+	}
+	if n := f.count(t, `SELECT count(*) FROM audit_logs WHERE organization_id=$1 AND action='curriculum.sessions_approved' AND resource_id=$2`, f.org, c.ID); n != 1 {
+		t.Fatal("the request is audited once on the curriculum")
+	}
+	if n := f.count(t, `SELECT count(*) FROM notifications WHERE organization_id=$1 AND user_id=$2 AND href=$3`, f.org, f.users["HEAD_COACH"], "/curriculum/"+c.ID+"/schedule"); n != 1 {
+		t.Fatalf("one notification points at scheduling, got %d", n)
+	}
+	expectError(t, approve(head, 409, entry(d1, versions[d1]+1)), "only draft sessions")
+
+	// A finished curriculum is history: its sessions are approved one by one, if at all.
+	d3 := f.training(t, f.team, "Third-man runs", "LOW", "DRAFT")
+	head.do("POST", fmt.Sprintf("%s/blocks/%s/sessions", path, c.Blocks[2].ID), map[string]any{"training_id": d3}, 201, nil)
+	head.do("POST", path+"/approve", map[string]any{"version": 1}, 200, nil)
+	head.do("POST", path+"/complete", map[string]any{"version": 2}, 200, nil)
+	expectError(t, approve(head, 409, entry(d3, 1)), "kept as history")
 }
 
 func curriculumReply(blocks, outlines int, sources ...string) string {

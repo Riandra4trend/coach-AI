@@ -29,9 +29,13 @@ approves a plan, and a coach puts it in the calendar.
 - **Curriculum.** A curriculum is a DRAFT until a coach with `training:approve` approves the exact
   version on screen; only one ACTIVE curriculum per team may cover a date. AI drafts set every date
   on the server, cite only sources they were given, and cap HIGH load to MEDIUM for U10 and
-  younger. "Draft session" turns an outline into a normal training draft that still needs approval.
-  Scheduling previews each linked session on the team's training days in the academy's time zone,
-  skipping match days and the dates you exclude, then re-checks everything on confirm and creates
+  younger. "Draft session" turns an outline into a normal training draft that still needs approval;
+  "Draft all sessions" drafts every empty outline one after another and stops at the first error, so
+  a spent Gemini quota does not waste further requests. "Approve all sessions" approves the listed
+  drafts in one request at the versions on screen, all or nothing, without a model call. Scheduling
+  is a planner: approved sessions on the left, the curriculum's weeks on the right. The coach drags
+  each session onto a day (or selects it and picks a day), or lets auto-place use the team's
+  training days, skipping match days and excluded dates; confirming re-checks everything and creates
   every event or none.
 - **Matches.** Writes need `match:write` (owner, academy admin, technical director, head coach,
   assistant coach, analyst). Events can be tagged from kick-off (15-minute allowance) or on a
@@ -53,7 +57,14 @@ Every coach message uses 3–5 Gemini requests (classification, tool rounds, and
 asked). A free-tier API key is limited per model per day (20 requests for `gemini-3.5-flash` at
 the time of writing) and is the first to receive `503 high demand`. The API therefore retries once
 and then moves through `GEMINI_FALLBACK_MODELS`; intent classification runs on
-`GEMINI_LIGHT_MODEL` first. For reliable daily use, enable billing on the Google AI Studio project.
+`GEMINI_LIGHT_MODEL` first. Document indexing cannot switch models, because the vectors must match
+the index. The worker therefore stores each document's chunks first, so a new document answers
+keyword searches at once (status `KEYWORD_ONLY`), and adds the vectors afterwards. It indexes one
+document at a time (its own `knowledge` queue) and waits out per-minute quota errors on each embedding
+batch; when the free tier's daily embedding limit (about 1,000 chunks) is used up, the job sleeps
+until the quota resets at midnight Pacific time. The global library has about 2,900 chunks, so on a
+free-tier key its vectors take about three days. For reliable daily use, enable billing on the Google
+AI Studio project.
 Failures are logged with the model, round and the upstream error (`docker compose logs api`).
 
 ## Architecture
@@ -79,12 +90,17 @@ TypeScript client types with `npm run generate:api`.
 ```bash
 cp .env.example .env          # then fill in the values below
 docker compose up -d --build  # postgres, chroma, minio, migrate, api, worker, web
+docker compose run --rm seed -email you@example.com   # optional: a complete sample academy
 open http://localhost:3000
 ```
 
 `migrate` runs first: it creates the `coach_app` role, applies the SQL migrations and the River job
 tables, then grants the application role access. The API refuses to start as a superuser or as a
 role with `BYPASSRLS`.
+
+The `seed` and `knowledge-import` services belong to the `tools` profile: `docker compose run` starts
+them on demand, so neither needs a local Go toolchain. [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md)
+walks through setup, the sample accounts and loading the knowledge libraries step by step.
 
 ## Run it without Docker
 
@@ -104,13 +120,20 @@ PDF extraction shells out to Poppler's `pdftotext`. Install it locally with
 ### Sample data
 
 ```bash
-cd services/api
-go run ./cmd/seed -email you@example.com -name "Your Name"
+docker compose run --rm seed -email you@example.com -name "Your Name"
+# or, with Go installed: cd services/api && go run ./cmd/seed -email you@example.com
 ```
 
-Creates an academy, three teams, squads, equipment, a facility, observations, a recorded match and
-one training plan. Every record is labelled as sample data, and the command refuses to run when
-`APP_ENV=production`.
+Creates a complete academy dated around the day it runs: five teams (U8 to U16) with 80 players,
+ten staff and family accounts covering every role, 15 weeks of training in every lifecycle state
+with feedback and per-player attendance, upcoming sessions, curricula (completed, active, draft and
+archived), fixtures and results with player sheets and zone-tagged events, coach observations,
+assessments, development goals, calendar events of every type, and eleven academy documents queued
+for indexing. Every record is labelled as sample data; the few records that stand in for model
+output say they were written by the seed, not by Gemini. The command refuses to run when
+`APP_ENV=production` and does nothing on a second run for the same email (`-force` adds another
+copy). After adding `GEMINI_API_KEY`, `-retry-documents` queues the academy documents for indexing
+again. Sign-in details and a guided tour: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md).
 
 ## Configuration
 
@@ -120,8 +143,9 @@ one training plan. Every record is labelled as sample data, and the command refu
 | --- | --- |
 | `DATABASE_URL` | The API does not start |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Sign-in screen says Google login is unconfigured; Calendar cannot be connected |
-| `GEMINI_API_KEY` | Chat returns an actionable 503 and document indexing is disabled; everything else works |
+| `GEMINI_API_KEY` | Chat returns an actionable 503, and documents are indexed for keyword search only (`KEYWORD_ONLY`); everything else works |
 | `CHROMA_URL` | Retrieval falls back to PostgreSQL full-text search; indexing reports the failure |
+| `CHROMA_HOST_PORT` | Compose publishes Chroma on host port 8000; set another port when 8000 is taken |
 | `S3_*` | Uploads are rejected with an explanation |
 | `TOKEN_ENCRYPTION_KEY` | Google Calendar stays unconfigured, because refresh tokens would be unencrypted |
 | `DEV_AUTH=true` (development only) | Enables a clearly labelled local sign-in for testing |
@@ -141,6 +165,13 @@ groups and topics; the originals under `knowledge/library/` are git-ignored beca
 third-party copyrighted works kept for internal reference only. Import them into the global
 library (readable by every academy, citable by the assistant and the curriculum generator) with
 the worker running:
+
+```bash
+docker compose run --rm knowledge-import -actor-email you@example.com -dry-run   # validate first
+docker compose run --rm knowledge-import -actor-email you@example.com            # upload and queue indexing
+```
+
+Or from a Go toolchain on the host:
 
 ```bash
 cd services/api

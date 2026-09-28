@@ -6,7 +6,8 @@ COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -o /out/api ./cmd/api \
  && CGO_ENABLED=0 go build -trimpath -o /out/worker ./cmd/worker \
  && CGO_ENABLED=0 go build -trimpath -o /out/migrate ./cmd/migrate \
- && CGO_ENABLED=0 go build -trimpath -o /out/seed ./cmd/seed
+ && CGO_ENABLED=0 go build -trimpath -o /out/seed ./cmd/seed \
+ && CGO_ENABLED=0 go build -trimpath -o /out/knowledge-import ./cmd/knowledge-import
 
 FROM alpine:3.22
 # poppler-utils provides pdftotext, which the worker uses for page-aware PDF extraction.

@@ -2,6 +2,7 @@ package rag
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 
@@ -29,6 +30,11 @@ type Embedder interface {
 	EmbedDocuments(ctx context.Context, texts []string) ([][]float32, error)
 	Available() bool
 }
+
+// ErrDailyQuota wraps an embedding error caused by a quota that resets once a day, such as the
+// free tier's daily embedding requests. Retrying within minutes cannot succeed, so indexing waits
+// for the reset instead.
+var ErrDailyQuota = errors.New("the daily embedding quota is used up")
 
 type Retriever struct {
 	cfg    config.Config

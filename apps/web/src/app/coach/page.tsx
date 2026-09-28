@@ -46,7 +46,8 @@ function storedTurn(message: Message, today: string): Turn {
     id: message.id,
     role: message.role === "user" ? "user" : "assistant",
     content: message.content,
-    sources: metadata.sources,
+    // Answers stored without sources may hold null here, which the Markdown renderer cannot take.
+    sources: Array.isArray(metadata.sources) ? metadata.sources : undefined,
     trainingId: metadata.training_id,
     // An older answer's start date may have passed since it was written. A linked answer keeps
     // showing what it suggested; the curriculum has its own dates.

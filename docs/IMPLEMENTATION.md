@@ -69,8 +69,10 @@ next configured model.
 
 `curriculum.created`, `curriculum.ai_generated`, `curriculum.updated`, `curriculum.approved`,
 `curriculum.completed`, `curriculum.archived`, `curriculum.session_linked`,
-`curriculum.session_unlinked`, `curriculum.session_released`, `curriculum.scheduled`;
+`curriculum.session_unlinked`, `curriculum.session_released`, `curriculum.sessions_approved`, `curriculum.scheduled`;
 `match.created`, `match.updated`, `match.deleted`, `match.player_stats_replaced`,
 `match.event_added`, `match.event_deleted`, `match.reviewed`; `observation.created`,
 `observation.deleted`; and `analytics.insights_generated`. `curriculum.session_released` is written on the
 old curriculum when linking frees a session that a completed or archived curriculum held.
+`curriculum.sessions_approved` records one "Approve all sessions" request; each session in it also gets
+its own `training.approved`, as a single approval does.

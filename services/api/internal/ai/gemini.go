@@ -105,12 +105,16 @@ func (g *Gemini) EmbedQuery(ctx context.Context, text string) ([]float32, error)
 	return vectors[0], nil
 }
 
+// EmbedDocuments embeds a document's chunks for indexing. A long manual needs many batches in a
+// row, and a free-tier key's per-minute token limit refuses the later ones, so each batch waits
+// out quota and overload errors: failing instead would restart the document from its first batch
+// on every retry and never finish.
 func (g *Gemini) EmbedDocuments(ctx context.Context, texts []string) ([][]float32, error) {
 	const batch = 32
 	all := make([][]float32, 0, len(texts))
 	for start := 0; start < len(texts); start += batch {
 		end := min(start+batch, len(texts))
-		vectors, err := g.embed(ctx, texts[start:end], "RETRIEVAL_DOCUMENT")
+		vectors, err := patiently(ctx, func() ([][]float32, error) { return g.embed(ctx, texts[start:end], "RETRIEVAL_DOCUMENT") })
 		if err != nil {
 			return nil, err
 		}

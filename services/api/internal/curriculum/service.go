@@ -51,6 +51,7 @@ func (s *Service) Routes(r chi.Router) {
 	r.With(write).Post("/curricula/{curriculum}/archive", s.archive)
 	r.With(write).Post("/curricula/{curriculum}/blocks/{block}/sessions", s.linkSession)
 	r.With(write).Delete("/curricula/{curriculum}/blocks/{block}/sessions/{training}", s.unlinkSession)
+	r.With(approve).Post("/curricula/{curriculum}/sessions/approve", s.approveSessions)
 	r.With(write, useAI).Post("/curricula/{curriculum}/blocks/{block}/outlines/{outline}/draft", s.draftSession)
 	r.With(schedule).Post("/curricula/{curriculum}/schedule/preview", s.previewSchedule)
 	r.With(schedule).Post("/curricula/{curriculum}/schedule", s.confirmSchedule)

@@ -76,34 +76,136 @@ ol.outline-list > .outline-row .outline-body strong::before { content: counter(o
 .edit-outline-action { grid-column: 1 / -1; display: flex; justify-content: flex-end; }
 .edit-actions { position: sticky; bottom: 0; background: var(--surface-2); padding: 10px 0; border-top: 1px solid var(--line); }
 
-/* Schedule */
+/* Draft all and approve all */
+.bulk-list {
+  list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; max-height: 42vh; overflow-y: auto;
+  border: 1px solid var(--line); border-radius: var(--radius);
+}
+.bulk-list li { display: flex; gap: 10px; align-items: center; justify-content: space-between; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.bulk-list li:last-child { border-bottom: none; }
+.bulk-item-main { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+.bulk-item-main strong { font-size: 0.86rem; }
+.bulk-list .bulk-drafting { background: var(--green-100); }
+.bulk-list .bulk-drafted .badge { background: var(--green-100); color: var(--green-700); }
+.bulk-list .bulk-failed .badge { background: var(--red-bg); color: var(--red); }
+.bulk-progress { width: 100%; height: 8px; accent-color: var(--green-600); }
+.link-button { padding: 0; border: 0; background: none; color: var(--green-600); font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }
+
+/* Schedule planner: approved sessions on the left, the curriculum's weeks on the right. */
 .chip-list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
 .chip-list li {
   display: inline-flex; align-items: center; gap: 6px; padding: 2px 2px 2px 10px; border: 1px solid var(--line);
   border-radius: 999px; background: var(--surface-2); font-size: 0.8rem;
 }
-.schedule-table { min-width: 860px; }
-.schedule-table td { font-size: 0.84rem; }
-.schedule-table input[type="date"], .schedule-table input[type="time"] { min-width: 132px; min-height: 36px; padding: 4px 8px; }
-.schedule-table .row-check { width: 22px; height: 22px; min-height: 22px; accent-color: var(--green-600); }
-.schedule-table tr.included td { background: var(--green-100); }
-.schedule-table tr.included td:first-child { box-shadow: inset 3px 0 0 var(--green-600); }
+.plan-toolbar { display: flex; flex-direction: column; gap: 12px; }
+.plan-skip { font-size: 0.84rem; }
+.plan-skip summary { cursor: pointer; font-weight: 600; color: var(--green-600); min-height: 40px; display: flex; align-items: center; }
+.plan-skip[open] { display: flex; flex-direction: column; gap: 8px; flex-basis: 100%; }
+.planner { display: grid; grid-template-columns: minmax(270px, 340px) minmax(0, 1fr); gap: 14px; align-items: start; }
+.planner-list {
+  position: sticky; top: 72px; max-height: calc(100vh - 88px); overflow-y: auto; display: flex; flex-direction: column; gap: 12px;
+  border-radius: var(--radius-lg); overscroll-behavior: contain;
+}
+.planner-list.drop-over { box-shadow: 0 0 0 2px var(--green-500); }
+.plan-group { display: flex; flex-direction: column; gap: 6px; }
+.plan-group h3 { font-size: 0.86rem; overflow-wrap: anywhere; }
+.plan-sessions { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.plan-session {
+  display: flex; flex-direction: column; gap: 5px; padding: 8px 10px; border: 1px solid var(--line); border-left: 3px solid var(--ink-300);
+  border-radius: var(--radius); background: var(--surface);
+}
+.plan-session[draggable="true"] { cursor: grab; }
+.plan-session.placed { border-left-color: var(--green-600); background: var(--surface-2); }
+.plan-session.selected { box-shadow: 0 0 0 2px var(--green-500); }
+.plan-session.problem { border-left-color: var(--red); }
+.plan-session-head { display: flex; gap: 6px; align-items: flex-start; }
+.plan-grip { flex: none; margin-top: 2px; color: var(--ink-300); }
+.plan-pick {
+  flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; padding: 0; border: 0; background: none;
+  color: var(--ink-900); font: inherit; text-align: left; cursor: pointer;
+}
+.plan-pick strong { font-size: 0.86rem; overflow-wrap: anywhere; }
+.plan-when { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 0.8rem; }
+.plan-date { font-weight: 650; }
+.plan-when input[type="time"] { width: auto; min-height: 32px; padding: 2px 6px; }
+.plan-remove-button { width: 32px; height: 32px; }
+.plan-scheduled summary { cursor: pointer; font-weight: 600; font-size: 0.88rem; }
 
+.plan-board { min-width: 0; }
+.plan-instructions {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; min-height: 40px;
+  padding: 6px 10px; border-radius: var(--radius); background: var(--surface-2); font-size: 0.84rem; color: var(--ink-700);
+}
+.plan-instructions.placing { background: var(--green-100); color: var(--green-700); font-weight: 600; }
+.plan-refusal { flex-basis: 100%; color: var(--amber); font-weight: 600; }
+.plan-scroll { overflow-x: auto; }
+.plan-calendar { min-width: 620px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); overflow: hidden; }
+.plan-weekdays, .plan-week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+.plan-weekdays { background: var(--surface-2); border-bottom: 1px solid var(--line); }
+.plan-weekdays div { padding: 6px 8px; font-size: 0.72rem; font-weight: 600; color: var(--ink-500); }
+.plan-training-mark { color: var(--green-600); font-weight: 600; }
+.plan-week + .plan-week { border-top: 1px solid var(--line); }
+.plan-cell { position: relative; display: flex; flex-direction: column; gap: 3px; min-width: 0; min-height: 118px; padding: 4px; }
+.plan-cell + .plan-cell { border-left: 1px solid var(--line); }
+.plan-cell.outside { background: var(--surface-2); }
+.plan-cell.training-day { background: color-mix(in srgb, var(--green-100) 55%, var(--surface)); }
+.plan-cell.past { background-image: repeating-linear-gradient(135deg, transparent 0 7px, var(--surface-3) 7px 8px); }
+.plan-cell.target { box-shadow: inset 0 0 0 2px var(--green-500); cursor: copy; }
+.plan-cell.refused > * { opacity: 0.45; }
+.plan-cell.drop-over { background: var(--green-100); }
+.plan-cell-head { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-height: 26px; }
+.plan-day {
+  display: inline-flex; align-items: center; min-width: 26px; height: 26px; padding: 0 6px; border: 0; border-radius: 999px; background: transparent;
+  color: var(--ink-700); font: inherit; font-size: 0.8rem; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer;
+}
+.plan-day:disabled { color: var(--ink-300); cursor: default; }
+.plan-cell.today .plan-day { background: var(--green-600); color: var(--surface); }
+.plan-cell.target .plan-day:hover { background: var(--green-100); }
+.plan-month { font-weight: 500; }
+.plan-block-tag {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 6px; border-radius: 999px;
+  background: var(--surface-3); color: var(--ink-700); font-size: 0.66rem; font-weight: 700;
+}
+.plan-match { padding: 1px 6px; border-radius: 4px; background: var(--red-bg); color: var(--red); font-size: 0.7rem; font-weight: 700; }
+.plan-items { display: flex; flex-direction: column; gap: 2px; min-width: 0; margin: 0; padding: 0; list-style: none; }
+.plan-event {
+  display: flex; gap: 4px; align-items: baseline; min-width: 0; padding: 1px 6px; border-left: 3px solid var(--tone); border-radius: 4px;
+  background: var(--tone-bg); color: var(--tone-ink); font-size: 0.72rem; line-height: 1.4;
+}
+.plan-time { flex: none; font-weight: 650; font-variant-numeric: tabular-nums; }
+.plan-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plan-planned { display: flex; align-items: center; min-width: 0; border: 1px dashed var(--green-600); border-radius: 4px; background: var(--surface); }
+.plan-planned[draggable="true"] { cursor: grab; }
+.plan-planned.problem { border-color: var(--red); background: var(--red-bg); }
+.plan-planned.selected { box-shadow: 0 0 0 2px var(--green-500); }
+.plan-planned-pick {
+  flex: 1; display: flex; gap: 4px; align-items: baseline; min-width: 0; padding: 1px 4px 1px 6px; border: 0; background: none;
+  color: var(--green-700); font: inherit; font-size: 0.72rem; line-height: 1.4; text-align: left; cursor: pointer;
+}
+.plan-planned.problem .plan-planned-pick { color: var(--red); }
+.plan-remove {
+  flex: none; display: inline-grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 4px;
+  background: none; color: var(--ink-500); cursor: pointer;
+}
+.plan-remove:hover { background: var(--surface-3); color: var(--ink-900); }
+.plan-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 0; padding: 0; list-style: none; font-size: 0.76rem; color: var(--ink-500); }
+.plan-legend li { display: inline-flex; align-items: center; gap: 6px; }
+.plan-swatch { width: 12px; height: 12px; border-radius: 3px; border: 1px solid var(--line); }
+.plan-swatch.training { background: color-mix(in srgb, var(--green-100) 55%, var(--surface)); }
+.plan-swatch.planned { border: 1px dashed var(--green-600); background: var(--surface); }
+.plan-swatch.existing { border: 0; border-left: 3px solid var(--tone); background: var(--tone-bg); }
+.plan-swatch.match { border: 0; background: var(--red-bg); box-shadow: inset 0 0 0 1px var(--red); }
+.plan-footer { position: sticky; bottom: 0; z-index: 3; box-shadow: 0 -6px 16px rgb(8 18 13 / 8%); }
+
+@media (max-width: 1080px) {
+  .planner { grid-template-columns: minmax(0, 1fr); }
+  .planner-list { position: static; max-height: none; overflow: visible; }
+}
 @media (max-width: 720px) {
   .edit-outline { grid-template-columns: minmax(0, 1fr); }
   .outline-row { grid-template-columns: minmax(0, 1fr); }
   .outline-action { justify-content: flex-start; }
-  /* The preview becomes one card per session; each cell keeps its column name as a label. */
-  .schedule-wrap { overflow-x: visible; border: none; background: transparent; }
-  .schedule-table, .schedule-table tbody, .schedule-table tr, .schedule-table td { display: block; width: 100%; min-width: 0; }
-  .schedule-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
-  .schedule-table tr { border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); margin-bottom: 10px; overflow: hidden; }
-  .schedule-table td { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 8px; border-bottom: 1px solid var(--line); padding: 8px 10px; }
-  .schedule-table td:last-child { border-bottom: none; }
-  .schedule-table td::before { content: attr(data-label); font-size: 0.72rem; font-weight: 600; color: var(--ink-500); }
-  .schedule-table td > * { grid-column: 2; }
-  .schedule-table input[type="date"], .schedule-table input[type="time"] { min-width: 0; width: 100%; }
-  .schedule-table tr.included td:first-child { box-shadow: none; }
+  .plan-footer { position: static; }
 }
 @media (max-width: 480px) {
   .block-timeline { padding-left: 0; }

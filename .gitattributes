@@ -1,0 +1,3 @@
+# A PDF without a NUL byte looks like text to Git, and line-ending conversion on checkout would
+# shift its byte offsets and corrupt it. The seed's scanned-sheet sample is such a file.
+*.pdf binary

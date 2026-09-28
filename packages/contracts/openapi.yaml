@@ -1066,6 +1066,40 @@ paths:
         "404": { $ref: "#/components/responses/CurriculumNotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
 
+  /api/v1/organizations/{org}/curricula/{curriculum}/sessions/approve:
+    parameters:
+      - { $ref: "#/components/parameters/Org" }
+      - { name: curriculum, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [curriculum]
+      summary: Approve several of the curriculum's draft sessions at once, all or nothing
+      description: >-
+        Requires training:approve. The curriculum must be DRAFT or ACTIVE. Every listed session must
+        be linked to one of its blocks, still be DRAFT, and be at the version the coach reviewed
+        (the version in CurriculumLinkedSession), the same rule single approval follows. Any
+        refusal approves nothing and names the session. Each approval is audited as
+        training.approved, the request once as curriculum.sessions_approved, and the coach gets
+        one notification. No model is called.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CurriculumApproveSessions" }
+      responses:
+        "200":
+          description: Approved, in request order
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Training" } }
+        "400": { $ref: "#/components/responses/CurriculumBadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/CurriculumNotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
   /api/v1/organizations/{org}/curricula/{curriculum}/blocks/{block}/outlines/{outline}/draft:
     parameters:
       - { $ref: "#/components/parameters/Org" }
@@ -2033,9 +2067,10 @@ components:
         training_load: { $ref: "#/components/schemas/TrainingLoad" }
     CurriculumLinkedSession:
       type: object
-      required: [id, block_id, title, status, training_load, duration_minutes, outline_index, event_id, scheduled_at, linked_at]
+      required: [id, block_id, title, status, training_load, duration_minutes, outline_index, event_id, scheduled_at, linked_at, version]
       properties:
         id: { type: string, format: uuid, description: The training session's id. }
+        version: { type: integer, minimum: 1, description: The training session's version; approving it quotes this. }
         block_id: { type: string, format: uuid }
         title: { type: string }
         status: { type: string, enum: [DRAFT, APPROVED, SCHEDULED, COMPLETED, CANCELLED, ARCHIVED] }
@@ -2180,6 +2215,20 @@ components:
         link: { $ref: "#/components/schemas/CurriculumLinkedSession" }
         citations: { type: array, items: { $ref: "#/components/schemas/Citation" } }
         warnings: { type: array, items: { type: string } }
+    CurriculumApproveSessions:
+      type: object
+      required: [sessions]
+      properties:
+        sessions:
+          type: array
+          minItems: 1
+          maxItems: 200
+          items:
+            type: object
+            required: [id, version]
+            properties:
+              id: { type: string, format: uuid, description: A training session linked to this curriculum. }
+              version: { type: integer, minimum: 1, description: The version the coach reviewed. }
     CurriculumSchedulePreviewRequest:
       type: object
       required: [start_time]
@@ -2246,10 +2295,17 @@ components:
         weekday: { type: string }
         reason: { type: string, enum: [MATCH_DAY, SKIP_DATE] }
         detail: { type: string }
+    CurriculumMatchDay:
+      type: object
+      required: [date, weekday, detail]
+      properties:
+        date: { type: string, format: date }
+        weekday: { type: string, enum: [MONDAY, TUESDAY, WEDNESDAY, THURSDAY, FRIDAY, SATURDAY, SUNDAY] }
+        detail: { type: string, description: The fixtures on that day, separated by semicolons. }
     CurriculumSchedulePreview:
       type: object
       required: [curriculum_id, version, curriculum_status, timezone, start_time, facility_id, location, can_confirm, notice,
-        slots, unplaced, skipped_days]
+        slots, unplaced, skipped_days, match_days]
       properties:
         curriculum_id: { type: string, format: uuid }
         version: { type: integer, description: Send this version back when confirming. }
@@ -2263,6 +2319,10 @@ components:
         slots: { type: array, items: { $ref: "#/components/schemas/CurriculumScheduleSlot" } }
         unplaced: { type: array, items: { $ref: "#/components/schemas/CurriculumScheduleUnplaced" } }
         skipped_days: { type: array, items: { $ref: "#/components/schemas/CurriculumSkippedDay" } }
+        match_days:
+          type: array
+          items: { $ref: "#/components/schemas/CurriculumMatchDay" }
+          description: Every day from the curriculum's start to the day after its end with a fixture, training day or not. Confirmation refuses sessions on these days.
     CurriculumScheduleConfirm:
       type: object
       required: [version, slots]

@@ -2331,6 +2331,61 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/{org}/curricula/{curriculum}/sessions/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: components["parameters"]["Org"];
+                curriculum: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve several of the curriculum's draft sessions at once, all or nothing
+         * @description Requires training:approve. The curriculum must be DRAFT or ACTIVE. Every listed session must be linked to one of its blocks, still be DRAFT, and be at the version the coach reviewed (the version in CurriculumLinkedSession), the same rule single approval follows. Any refusal approves nothing and names the session. Each approval is audited as training.approved, the request once as curriculum.sessions_approved, and the coach gets one notification. No model is called.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    org: components["parameters"]["Org"];
+                    curriculum: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["CurriculumApproveSessions"];
+                };
+            };
+            responses: {
+                /** @description Approved, in request order */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            items: components["schemas"]["Training"][];
+                        };
+                    };
+                };
+                400: components["responses"]["CurriculumBadRequest"];
+                403: components["responses"]["Forbidden"];
+                404: components["responses"]["CurriculumNotFound"];
+                409: components["responses"]["Conflict"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/{org}/curricula/{curriculum}/blocks/{block}/outlines/{outline}/draft": {
         parameters: {
             query?: never;
@@ -3766,6 +3821,8 @@ export interface components {
              * @description The training session's id.
              */
             id: string;
+            /** @description The training session's version; approving it quotes this. */
+            version: number;
             /** Format: uuid */
             block_id: string;
             title: string;
@@ -3929,6 +3986,17 @@ export interface components {
             citations: components["schemas"]["Citation"][];
             warnings: string[];
         };
+        CurriculumApproveSessions: {
+            sessions: {
+                /**
+                 * Format: uuid
+                 * @description A training session linked to this curriculum.
+                 */
+                id: string;
+                /** @description The version the coach reviewed. */
+                version: number;
+            }[];
+        };
         CurriculumSchedulePreviewRequest: {
             /** @description 24-hour local time in the organization's zone. */
             start_time: string;
@@ -4013,6 +4081,14 @@ export interface components {
             reason: "MATCH_DAY" | "SKIP_DATE";
             detail: string;
         };
+        CurriculumMatchDay: {
+            /** Format: date */
+            date: string;
+            /** @enum {string} */
+            weekday: "MONDAY" | "TUESDAY" | "WEDNESDAY" | "THURSDAY" | "FRIDAY" | "SATURDAY" | "SUNDAY";
+            /** @description The fixtures on that day */
+            detail: string;
+        };
         CurriculumSchedulePreview: {
             /** Format: uuid */
             curriculum_id: string;
@@ -4031,6 +4107,8 @@ export interface components {
             slots: components["schemas"]["CurriculumScheduleSlot"][];
             unplaced: components["schemas"]["CurriculumScheduleUnplaced"][];
             skipped_days: components["schemas"]["CurriculumSkippedDay"][];
+            /** @description Every day from the curriculum's start to the day after its end with a fixture, training day or not. Confirmation refuses sessions on these days. */
+            match_days: components["schemas"]["CurriculumMatchDay"][];
         };
         CurriculumScheduleConfirm: {
             version: number;

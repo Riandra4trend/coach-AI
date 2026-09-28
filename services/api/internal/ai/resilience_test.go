@@ -10,6 +10,7 @@ import (
 	"google.golang.org/genai"
 
 	"github.com/football-coach-ai/api/internal/config"
+	"github.com/football-coach-ai/api/internal/rag"
 )
 
 func init() { retryPause = time.Millisecond }
@@ -89,6 +90,57 @@ func TestWithFallbackReportsEveryFailure(t *testing.T) {
 	}
 	if !strings.Contains(friendlyModelError(err), "Every configured Gemini model") {
 		t.Fatalf("coach message %q", friendlyModelError(err))
+	}
+}
+
+func TestPatientlyWaitsOutQuotaAndLoadButNotPermanentErrors(t *testing.T) {
+	saved := embedPauses
+	embedPauses = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
+	defer func() { embedPauses = saved }()
+
+	attempts := 0
+	value, err := patiently(context.Background(), func() (int, error) {
+		attempts++
+		if attempts < 3 {
+			return 0, genai.APIError{Code: 429, Message: "quota"}
+		}
+		return 7, nil
+	})
+	if err != nil || value != 7 || attempts != 3 {
+		t.Fatalf("a quota error must be waited out: value=%d attempts=%d err=%v", value, attempts, err)
+	}
+	for _, permanent := range []error{genai.APIError{Code: 400}, genai.APIError{Code: 403}, genai.APIError{Code: 404}, errors.New("embedding model returned 3072 dimensions, expected 768")} {
+		attempts = 0
+		if _, err := patiently(context.Background(), func() (int, error) { attempts++; return 0, permanent }); err == nil || attempts != 1 {
+			t.Fatalf("%v must not be retried: attempts=%d", permanent, attempts)
+		}
+	}
+	attempts = 0
+	if _, err := patiently(context.Background(), func() (int, error) { attempts++; return 0, genai.APIError{Code: 503} }); err == nil || attempts != len(embedPauses)+1 {
+		t.Fatalf("an overload must give up after the last pause: attempts=%d err=%v", attempts, err)
+	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	attempts = 0
+	if _, err := patiently(cancelled, func() (int, error) { attempts++; return 0, genai.APIError{Code: 429} }); !errors.Is(err, context.Canceled) || attempts != 1 {
+		t.Fatalf("a cancelled job must stop waiting: attempts=%d err=%v", attempts, err)
+	}
+	// The details as Google sends them for the free tier's daily embedding limit.
+	daily := genai.APIError{Code: 429, Status: "RESOURCE_EXHAUSTED", Details: []map[string]any{
+		{"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": []any{map[string]any{
+			"quotaMetric": "generativelanguage.googleapis.com/embed_content_free_tier_requests",
+			"quotaId":     "EmbedContentRequestsPerDayPerUserPerProjectPerModel-FreeTier", "quotaValue": "1000",
+		}}},
+		{"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "28s"},
+	}}
+	attempts = 0
+	_, err = patiently(context.Background(), func() (int, error) { attempts++; return 0, daily })
+	if !errors.Is(err, rag.ErrDailyQuota) || attempts != 1 {
+		t.Fatalf("a daily quota must not be waited for: attempts=%d err=%v", attempts, err)
+	}
+	var api genai.APIError
+	if !errors.As(err, &api) || api.Code != 429 {
+		t.Fatalf("the daily quota error must keep the API error: %v", err)
 	}
 }
 

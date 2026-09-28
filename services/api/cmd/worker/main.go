@@ -13,6 +13,7 @@ import (
 	"github.com/football-coach-ai/api/internal/ai"
 	"github.com/football-coach-ai/api/internal/calendar"
 	"github.com/football-coach-ai/api/internal/config"
+	"github.com/football-coach-ai/api/internal/knowledge"
 	"github.com/football-coach-ai/api/internal/store"
 )
 
@@ -51,7 +52,11 @@ func run() error {
 	calendarService.RegisterWorkers(workers)
 
 	client, err := river.NewClient(riverpgxv5.New(db.Pool), &river.Config{
-		Queues:  map[string]river.QueueConfig{river.QueueDefault: {MaxWorkers: 4}},
+		Queues: map[string]river.QueueConfig{
+			river.QueueDefault: {MaxWorkers: 4},
+			// One document at a time: parallel indexing exhausts a free-tier embedding quota.
+			knowledge.QueueName: {MaxWorkers: 1},
+		},
 		Workers: workers,
 	})
 	if err != nil {

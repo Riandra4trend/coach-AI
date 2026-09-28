@@ -10,7 +10,7 @@ import { Badge, Empty, ErrorNotice, Loading, PageHeading } from "../../component
 function statusTone(status: string) {
   if (status === "PROCESSED") return "green";
   if (status === "FAILED" || status === "OCR_REQUIRED") return "red";
-  if (status === "QUEUED" || status === "PROCESSING") return "amber";
+  if (status === "QUEUED" || status === "PROCESSING" || status === "KEYWORD_ONLY") return "amber";
   return "";
 }
 
@@ -41,8 +41,8 @@ export default function KnowledgePage() {
 
       {documents.data && !documents.data.indexing_available && (
         <p className="notice warning">
-          Document indexing is unavailable: it needs GEMINI_API_KEY, a reachable Chroma service, object storage and the
-          background worker. Uploads will be stored but not indexed until those are configured.
+          Vector indexing is unavailable: it needs GEMINI_API_KEY and a reachable Chroma service. The background worker
+          still indexes documents for keyword search; re-index them once both are configured to add semantic search.
         </p>
       )}
 
@@ -141,7 +141,8 @@ export default function KnowledgePage() {
                     <td>
                       <Link href={`/knowledge/${document.id}`}>{document.title}</Link>
                       <div className="muted small">{document.filename}{document.source && ` · ${document.source}`}</div>
-                      {document.error && <div className="field-error">{document.error}</div>}
+                      {/* A keyword-only document works; its note explains when vectors follow. */}
+                      {document.error && <div className={document.status === "KEYWORD_ONLY" ? "muted small" : "field-error"}>{document.error}</div>}
                     </td>
                     <td className="small">{document.scope === "GLOBAL" ? "Global" : "Academy"}</td>
                     <td><span className={`badge ${statusTone(document.status)}`}>{document.status}</span></td>

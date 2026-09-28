@@ -1,24 +1,27 @@
 "use client";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { useId, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { CalendarDays, CheckCheck, Sparkles } from "lucide-react";
 import { api, orgPath, queryString, useAction, useResource } from "../../../lib/api";
 import type { Items, Training } from "../../../lib/types";
 import {
-  daysBetween, formatInstant, formatRange, originLabel, permissionsFor, todayIn, weeksLabel,
+  daysBetween, emptyOutlines, formatInstant, formatRange, liveSession, originLabel, permissionsFor, sessionCount, todayIn, weeksLabel,
   type Block, type CurriculumDetail, type LinkedSession, type SessionDraft,
 } from "../../../lib/curriculum";
 import { useWorkspace } from "../../../components/session";
 import { Confirm, Loading, Modal, PageHeading } from "../../../components/ui";
 import { AIError, ActionError, LoadBadge, Progress, Sources, StatusBadge, Warnings } from "../../../components/curriculum/common";
 import { BlockCard, type DraftState } from "../../../components/curriculum/block-card";
+import { ApproveAllDialog, DraftAllDialog, useDraftAll } from "../../../components/curriculum/bulk-actions";
 import { EditForm, type PatchBody } from "../../../components/curriculum/edit-form";
 import "../curriculum.css";
 
 export default function CurriculumDetailPage() {
   const params = useParams<{ id: string }>();
+  const router = useRouter();
   const cache = useQueryClient();
   const { organizationId, organization, teams, capabilities } = useWorkspace();
   const timezone = organization?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -39,6 +42,9 @@ export default function CurriculumDetailPage() {
   const [drafts, setDrafts] = useState<Record<string, DraftState>>({});
   const [draftTarget, setDraftTarget] = useState<{ block: Block; index: number } | null>(null);
   const [draftNotes, setDraftNotes] = useState("");
+  const [draftingAll, setDraftingAll] = useState(false);
+  const [approvingAll, setApprovingAll] = useState(false);
+  const [approvedCount, setApprovedCount] = useState(0);
   const notesId = useId();
 
   const update = useAction(async (body: PatchBody) => api<CurriculumDetail>(path!, { method: "PATCH", body }));
@@ -77,8 +83,13 @@ export default function CurriculumDetailPage() {
     }
   }
 
+  const bulk = useDraftAll(path, (key, state) => setDrafts((current) => ({ ...current, [key]: state })), refresh);
+
   const linkedIds = useMemo(() => new Set((curriculum?.blocks ?? []).flatMap((block) => block.sessions.map((session) => session.id))), [curriculum]);
   const sessions = useMemo(() => (curriculum?.blocks ?? []).flatMap((block) => block.sessions.map((session) => ({ block, session }))), [curriculum]);
+  // An outline being drafted on its own is left to that request, so it is never drafted twice.
+  const toDraft = useMemo(() => emptyOutlines(curriculum?.blocks ?? []).filter((target) => !drafts[`${target.block.id}:${target.index}`]?.pending), [curriculum, drafts]);
+  const toApprove = useMemo(() => sessions.filter(({ session }) => session.status === "DRAFT"), [sessions]);
 
   if (detail.isPending) return <Loading label="Loading curriculum…" />;
   if (detail.error || !curriculum) return (
@@ -98,6 +109,13 @@ export default function CurriculumDetailPage() {
   const targetState = draftKey ? drafts[draftKey] : undefined;
   const targetOutline = draftTarget ? draftTarget.block.session_outlines[draftTarget.index] : undefined;
   const busy = approve.isPending || complete.isPending || archive.isPending;
+  const outlineCount = curriculum.blocks.reduce((total, block) => total + block.session_outlines.length, 0);
+  const live = sessions.filter(({ session }) => liveSession(session));
+  const readyToSchedule = live.filter(({ session }) => session.status === "APPROVED" && !session.event_id).length;
+  const onCalendar = live.filter(({ session }) => !!session.event_id).length;
+  const showDraftAll = canDraft && capabilities.gemini && outlineCount > 0;
+  const showApproveAll = open && can.approve && live.length > 0;
+  const canPlan = status === "ACTIVE" && can.schedule;
 
   return (
     <>
@@ -205,7 +223,44 @@ export default function CurriculumDetailPage() {
             <div className="between">
               <h2 id="timeline-heading">Block timeline</h2>
               {!can.write && <span className="muted small">Your role can view this curriculum but not change it.</span>}
+              {(showDraftAll || showApproveAll) && (
+                <div className="actions">
+                  {showDraftAll && (
+                    <button className="button secondary small" type="button" disabled={!toDraft.length && !bulk.run} onClick={() => setDraftingAll(true)}>
+                      <Sparkles size={15} aria-hidden="true" />
+                      {bulk.running
+                        ? `Drafting ${Math.min(bulk.run!.outcomes.filter((item) => item !== "waiting").length, bulk.run!.targets.length)} of ${bulk.run!.targets.length}…`
+                        : `Draft all sessions${toDraft.length ? ` (${toDraft.length})` : ""}`}
+                    </button>
+                  )}
+                  {showApproveAll && (
+                    <button className="button small" type="button" disabled={!toApprove.length || bulk.running} onClick={() => setApprovingAll(true)}>
+                      <CheckCheck size={15} aria-hidden="true" />
+                      Approve all sessions{toApprove.length ? ` (${toApprove.length})` : ""}
+                    </button>
+                  )}
+                  {canPlan && readyToSchedule > 0 && (
+                    <Link className="button secondary small" href={`/curriculum/${curriculum.id}/schedule`}>
+                      <CalendarDays size={15} aria-hidden="true" />Plan on the calendar
+                    </Link>
+                  )}
+                </div>
+              )}
             </div>
+            {outlineCount > 0 && (
+              <p className="muted small" aria-live="polite">
+                {outlineCount - emptyOutlines(curriculum.blocks).length} of {outlineCount} outlines have a session
+                {" · "}{toApprove.length} waiting for approval · {readyToSchedule} ready to schedule · {onCalendar} on the calendar
+                {showDraftAll && !toDraft.length && !bulk.running && ". Every outline has a session, so there is nothing to draft"}
+                {showApproveAll && !toApprove.length && ". No draft sessions to approve"}.
+              </p>
+            )}
+            {approvedCount > 0 && (
+              <p className="notice info" role="status">
+                {sessionCount(approvedCount)} approved.{" "}
+                {canPlan ? <Link href={`/curriculum/${curriculum.id}/schedule`}>Plan them on the calendar</Link> : status === "DRAFT" ? "Approve the curriculum to schedule them." : ""}
+              </p>
+            )}
             {canDraft && !capabilities.gemini && (
               <p className="notice warning">The AI assistant is not configured on this server, so sessions cannot be drafted from outlines. Link existing sessions instead.</p>
             )}
@@ -226,7 +281,7 @@ export default function CurriculumDetailPage() {
                     timezone={timezone}
                     teamName={team?.name ?? ""}
                     canChange={canChange}
-                    canDraft={canDraft && capabilities.gemini}
+                    canDraft={canDraft && capabilities.gemini && !bulk.running}
                     trainings={trainings.data?.items ?? null}
                     linkedIds={linkedIds}
                     drafts={drafts}
@@ -316,6 +371,38 @@ export default function CurriculumDetailPage() {
           </div>
         )}
       </Modal>
+
+      {showDraftAll && (
+        <DraftAllDialog
+          open={draftingAll}
+          onOpenChange={(value) => {
+            setDraftingAll(value);
+            if (!value && !bulk.running) bulk.clear();
+          }}
+          targets={toDraft}
+          run={bulk.run}
+          running={bulk.running}
+          onStart={(notes) => { void bulk.start(toDraft, notes); }}
+          onStop={bulk.requestStop}
+          onReload={refresh}
+        />
+      )}
+      {showApproveAll && path && (
+        <ApproveAllDialog
+          open={approvingAll}
+          onOpenChange={setApprovingAll}
+          curriculumPath={path}
+          items={toApprove}
+          onReload={refresh}
+          onApproved={(approved) => {
+            refresh();
+            setApprovingAll(false);
+            // Approved sessions are ready to schedule: go straight to placing them on the calendar.
+            if (canPlan) router.push(`/curriculum/${curriculum.id}/schedule?approved=${approved.length}`);
+            else setApprovedCount(approved.length);
+          }}
+        />
+      )}
 
       <Modal
         title="Mark this curriculum completed?"

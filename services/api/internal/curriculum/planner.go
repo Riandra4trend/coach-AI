@@ -128,6 +128,23 @@ type SkippedDay struct {
 	Detail  string `json:"detail"`
 }
 
+// MatchDay is a local date with a fixture, training day or not, so a coach placing sessions by
+// hand sees every day that confirmation would refuse.
+type MatchDay struct {
+	Date    string `json:"date"`
+	Weekday string `json:"weekday"`
+	Detail  string `json:"detail"`
+}
+
+func matchDayList(days map[time.Time][]string) []MatchDay {
+	items := make([]MatchDay, 0, len(days))
+	for day, fixtures := range days {
+		items = append(items, MatchDay{Date: formatDate(day), Weekday: weekdayName(day), Detail: strings.Join(fixtures, "; ")})
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].Date < items[j].Date })
+	return items
+}
+
 type schedulePlan struct {
 	Slots    []Slot
 	Unplaced []Unplaced

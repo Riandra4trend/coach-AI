@@ -27,9 +27,10 @@ services:
     volumes:
       - chroma-data:/data
     # Bound to loopback only so the API and worker on this machine can reach it. It is never
-    # published to the network.
+    # published to the network. Containers always use chroma:8000; CHROMA_HOST_PORT only moves the
+    # host side when another program already uses port 8000.
     ports:
-      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:${CHROMA_HOST_PORT:-8000}:8000"
     healthcheck:
       # The image ships no python, curl or wget, so readiness is a TCP probe on the API port.
       test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8000' || exit 1"]
@@ -38,13 +39,16 @@ services:
       retries: 20
 
   minio:
-    image: quay.io/minio/minio:latest@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e
-    command: server /data --console-address ":9001"
+    # MinIO no longer publishes images: quay.io and Docker Hub both refuse pulls, including the
+    # digest pinned here before. This is Bitnami's frozen build of the same server (MinIO
+    # 2025.5.24, API on 9000 and console on 9001). It receives no updates, which is acceptable
+    # for local development; use a maintained S3-compatible store anywhere else.
+    image: docker.io/bitnamilegacy/minio:2025.5.24@sha256:451fe6858cb770cc9d0e77ba811ce287420f781c7c1b806a386f6896471a349c
     environment:
       MINIO_ROOT_USER: ${S3_ACCESS_KEY:-coachminio}
       MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-coachminio-secret}
     volumes:
-      - minio-data:/data
+      - minio-data:/bitnami/minio/data
     ports:
       - "127.0.0.1:9000:9000"
       - "127.0.0.1:9001:9001"
@@ -123,6 +127,41 @@ services:
       - "3000:3000"
     depends_on:
       api:
+        condition: service_healthy
+
+  # One-off commands, so the stack can be seeded and the library imported without a Go toolchain:
+  #   docker compose run --rm seed -email you@example.com
+  #   docker compose run --rm knowledge-import -actor-email you@example.com
+  # The tools profile keeps them out of `docker compose up`.
+  seed:
+    profiles: ["tools"]
+    build:
+      context: ./services/api
+      dockerfile: ../../infrastructure/docker/api.Dockerfile
+    entrypoint: ["/app/seed"]
+    env_file: [.env]
+    environment: *service-environment
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      minio:
+        condition: service_healthy
+
+  knowledge-import:
+    profiles: ["tools"]
+    build:
+      context: ./services/api
+      dockerfile: ../../infrastructure/docker/api.Dockerfile
+    entrypoint: ["/app/knowledge-import", "-manifest", "/knowledge/manifest.json"]
+    env_file: [.env]
+    environment: *service-environment
+    # The manifest and the git-ignored originals it points at; -fetch writes downloads here.
+    volumes:
+      - ./knowledge:/knowledge
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      minio:
         condition: service_healthy
 
 volumes:
