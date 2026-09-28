@@ -145,3 +145,15 @@
   .typing span { animation: none; opacity: 0.6; }
   .spinner { animation-duration: 2.4s; }
 }
+
+/* Progress inside a live answer, and the data a stored answer read ---------------------- */
+
+.steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 0.86rem; }
+.steps li { display: flex; gap: 8px; align-items: baseline; }
+.steps .spinner { margin-right: 0; flex: none; }
+.stepDone { color: var(--ink-500); }
+.stepCurrent { color: var(--ink-900); font-weight: 550; }
+.stepIcon { flex: none; color: var(--green-600); align-self: center; }
+.dataUsed { margin: 0 0 8px; display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; font-size: 0.78rem; }
+.dataUsedLabel { font-weight: 600; color: var(--ink-500); }
+.drafting { margin-top: 10px; font-size: 0.84rem; color: var(--ink-700); }

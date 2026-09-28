@@ -123,6 +123,8 @@ func (im *importer) process(ctx context.Context, d Document) result {
 	data, err := readOriginal(im.root, d, storage.MaxImport)
 	if errors.Is(err, errMissing) {
 		switch {
+		case d.SourceURL == "":
+			return failed(d.ID, "%s is missing and has no source_url to download it from; put the file back in the library", d.File)
 		case im.fetch == nil:
 			return failed(d.ID, "%s is missing; run with -fetch to download it from source_url", d.File)
 		case im.dryRun:

@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
@@ -70,7 +72,15 @@ func run() error {
 	}
 	slog.Info("worker started", "env", cfg.Env)
 	<-ctx.Done()
-	shutdown, cancel := context.WithTimeout(context.Background(), 30_000_000_000)
-	defer cancel()
-	return client.Stop(shutdown)
+	// Jobs get a few seconds to finish; the rest are cancelled, which River retries within
+	// seconds. A job left running when the process exits would wait for the one-hour
+	// stuck-job rescue instead.
+	soft, cancelSoft := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelSoft()
+	if err := client.Stop(soft); !errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	hard, cancelHard := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancelHard()
+	return client.StopAndCancel(hard)
 }

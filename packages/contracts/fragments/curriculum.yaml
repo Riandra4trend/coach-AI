@@ -54,7 +54,7 @@ paths:
         Requires training:write and ai:use. The assistant reads the team profile, squad, recent
         training and feedback, results, fixtures inside the window and the knowledge library, and
         must follow age-appropriate rules. The server computes all dates from start_date, validates
-        the structure (weekly blocks for 4-12 weeks; 2-4 week blocks for a season, 5-10 blocks for
+        the structure (weekly blocks for 2-12 weeks; 2-4 week blocks for a season, 5-10 blocks for
         HALF_SEASON and 10-14 for FULL_SEASON), and stores only sources that were retrieved and are
         still readable. Up to two model calls; nothing is stored unless a draft passes validation.
       requestBody:
@@ -535,7 +535,7 @@ components:
         start_date: { type: string, format: date, description: Within the last four weeks or the next year. }
         length:
           type: string
-          enum: [4_WEEKS, 6_WEEKS, 8_WEEKS, 12_WEEKS, HALF_SEASON, FULL_SEASON]
+          enum: [2_WEEKS, 4_WEEKS, 6_WEEKS, 8_WEEKS, 12_WEEKS, HALF_SEASON, FULL_SEASON]
           description: HALF_SEASON is 20 weeks and FULL_SEASON 40 weeks.
         sessions_per_week: { type: integer, minimum: 1, maximum: 7, description: "Defaults to the number of team training days, or 2." }
         focus: { type: string, minLength: 3, maxLength: 500 }

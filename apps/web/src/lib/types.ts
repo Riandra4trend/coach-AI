@@ -39,7 +39,7 @@ export type KnowledgeDocument = { id: string; scope: "GLOBAL" | "ORGANIZATION"; 
 export type Chunk = { id: string; chunk_index: number; title: string; section: string; page: number; chunk_text: string };
 export type Conversation = { id: string; team_id: string; title: string; created_at: string };
 export type Context = { team_id: string; sources: Citation[]; entities: unknown[]; intents: string[] };
-export type CurriculumLength = "4_WEEKS" | "6_WEEKS" | "8_WEEKS" | "12_WEEKS" | "HALF_SEASON" | "FULL_SEASON";
+export type CurriculumLength = "2_WEEKS" | "4_WEEKS" | "6_WEEKS" | "8_WEEKS" | "12_WEEKS" | "HALF_SEASON" | "FULL_SEASON";
 /** A multi-week plan the chat hands to the curriculum generator instead of writing it out week by week. */
 export type CurriculumSuggestion = {
   length: CurriculumLength; weeks: number; label: string; focus: string; start_date: string;

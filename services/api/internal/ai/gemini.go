@@ -105,6 +105,12 @@ func (g *Gemini) EmbedQuery(ctx context.Context, text string) ([]float32, error)
 	return vectors[0], nil
 }
 
+// documentBatches lets one document batch at a time, with its retries, reach the embedding API
+// from this process. Every document being indexed shares the key's per-minute token limit, so
+// batches sent in parallel only collide and back off in step. Query embeddings for the chat do
+// not wait here.
+var documentBatches = make(chan struct{}, 1)
+
 // EmbedDocuments embeds a document's chunks for indexing. A long manual needs many batches in a
 // row, and a free-tier key's per-minute token limit refuses the later ones, so each batch waits
 // out quota and overload errors: failing instead would restart the document from its first batch
@@ -113,14 +119,25 @@ func (g *Gemini) EmbedDocuments(ctx context.Context, texts []string) ([][]float3
 	const batch = 32
 	all := make([][]float32, 0, len(texts))
 	for start := 0; start < len(texts); start += batch {
-		end := min(start+batch, len(texts))
-		vectors, err := patiently(ctx, func() ([][]float32, error) { return g.embed(ctx, texts[start:end], "RETRIEVAL_DOCUMENT") })
+		vectors, err := g.embedBatch(ctx, texts[start:min(start+batch, len(texts))])
 		if err != nil {
 			return nil, err
 		}
 		all = append(all, vectors...)
 	}
 	return all, nil
+}
+
+func (g *Gemini) embedBatch(ctx context.Context, texts []string) ([][]float32, error) {
+	select {
+	case documentBatches <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() { <-documentBatches }()
+	// patiently waits out per-minute limits and returns at once, marked rag.ErrDailyQuota, when
+	// the day's quota is spent, so the worker can sleep until the reset instead.
+	return patiently(ctx, func() ([][]float32, error) { return g.embed(ctx, texts, "RETRIEVAL_DOCUMENT") })
 }
 
 func usageOf(model string, response *genai.GenerateContentResponse) Usage {

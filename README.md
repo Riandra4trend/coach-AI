@@ -18,7 +18,7 @@ approves a plan, and a coach puts it in the calendar.
 | Knowledge base: upload, extract, chunk, embed, index, search, cite, re-index, delete | Implemented |
 | Gemini assistant: intent classification, typed read tools, streaming answers, validated plan drafts, retry and model fallback | Implemented |
 | Google Calendar export, including reconnect and disconnect | Implemented |
-| Curriculum: multi-week plans (4–12 weeks, half or full season), AI drafts grounded in the knowledge library, block sessions, schedule preview and all-or-nothing confirm | Implemented |
+| Curriculum: multi-week plans (2–12 weeks, half or full season), AI drafts grounded in the knowledge library, block sessions, schedule preview and all-or-nothing confirm | Implemented |
 | Matches: fixtures and results, team and player statistics, zone-tagged events, coach observations, grounded AI match reviews | Implemented |
 | Analytics: results and trends, training balance by theme, weekly session-RPE load, attendance, player pages, metric-cited AI insights | Implemented |
 | Global coaching library: official federation and open-access publications imported with `knowledge-import` | Implemented |
@@ -162,9 +162,18 @@ Changing `EMBEDDING_DIMENSIONS` or `GEMINI_EMBEDDING_MODEL` invalidates existing
 federations including PSSI, and open-access sports-science consensus statements) covering every
 age group. `knowledge/manifest.json` records each document's publisher, source URL, checksum, age
 groups and topics; the originals under `knowledge/library/` are git-ignored because they are
-third-party copyrighted works kept for internal reference only. Import them into the global
-library (readable by every academy, citable by the assistant and the curriculum generator) with
-the worker running:
+third-party copyrighted works kept for internal reference only. To add documents, copy them into `knowledge/library/<publisher>/` (PDF, DOCX, HTML,
+TXT or MD) and run, with the stack up:
+
+```bash
+docker compose run --rm knowledge-import -scan                           # catalogue new files into manifest.json
+docker compose run --rm knowledge-import -actor-email you@example.com    # upload and queue indexing
+```
+
+The worker then extracts, embeds and indexes each document into the global library (readable by
+every academy, citable by the assistant and the curriculum generator). Embedding runs one batch at
+a time and waits out Gemini's per-minute limit, so a large library takes a while on a free-tier
+key; progress shows on the Knowledge page. The same importer also runs without Docker:
 
 ```bash
 docker compose run --rm knowledge-import -actor-email you@example.com -dry-run   # validate first

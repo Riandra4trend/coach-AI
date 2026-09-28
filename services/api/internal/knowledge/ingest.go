@@ -61,9 +61,11 @@ type ingestWorker struct {
 }
 
 // Timeout overrides River's one-minute default. Official manuals run to hundreds of pages, and
-// cancelling their extraction and embedding part-way would fail them on every retry; the bound
-// stays well below River's one-hour stuck-job rescue.
-func (w *ingestWorker) Timeout(*river.Job[IngestArgs]) time.Duration { return 20 * time.Minute }
+// cancelling their extraction and embedding part-way would fail them on every retry. Document
+// batches take turns at the embedding API and wait out its per-minute limit, so during a
+// library import a document also waits for the others; the bound stays below River's one-hour
+// stuck-job rescue.
+func (w *ingestWorker) Timeout(*river.Job[IngestArgs]) time.Duration { return 45 * time.Minute }
 
 func (i *Ingestor) RegisterWorkers(workers *river.Workers) {
 	river.AddWorker(workers, &ingestWorker{ingestor: i})
