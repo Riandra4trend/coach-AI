@@ -186,7 +186,7 @@ func TestImportLifecycle(t *testing.T) {
 		t.Fatalf("the original must be stored at %s", d.objectKey())
 	}
 	r := l.row(t, imported.DocumentID)
-	if r.org != nil || r.title != d.Title || r.author != "Test Federation" || r.source != "Test Federation — https://example.org/coaching" ||
+	if r.org != nil || r.title != d.Title || r.author != "Test Federation" || r.source != "Test Federation (https://example.org/coaching)" ||
 		r.year == nil || *r.year != 2023 || r.filename != id+".md" || r.kind != "text/plain" || r.key != d.objectKey() ||
 		r.status != "QUEUED" || r.creator != l.im.actorID {
 		t.Fatalf("unexpected global document row %+v", r)

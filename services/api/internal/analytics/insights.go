@@ -1,11 +1,8 @@
 package analytics
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -15,8 +12,10 @@ import (
 	"google.golang.org/genai"
 
 	"github.com/football-coach-ai/api/internal/ai"
+	"github.com/football-coach-ai/api/internal/apperr"
 	"github.com/football-coach-ai/api/internal/auth"
 	"github.com/football-coach-ai/api/internal/httpx"
+	"github.com/football-coach-ai/api/internal/messages"
 )
 
 // MetricValue is one entry of the snapshot the model reads and every insight must cite.
@@ -242,23 +241,14 @@ func insightPrompt(t TeamAnalytics, metrics map[string]MetricValue) (string, err
 		team, t.Window.From, t.Window.To, t.Window.Days, t.Window.Timezone, trend, raw), nil
 }
 
-// modelFailure maps assistant errors to the statuses the interface explains: 503 when no key is
-// configured, 429 when the daily budget is spent, 502 with the friendly reason otherwise.
-func modelFailure(ctx context.Context, err error) error {
-	switch {
-	case errors.Is(err, ai.ErrUnconfigured):
-		return fail(503, ai.ErrUnconfigured.Error())
-	case errors.Is(err, ai.ErrBudget):
-		return fail(429, ai.ErrBudget.Error())
+// modelFailure keeps the assistant's typed errors, which the interface explains: 503 when no key
+// is configured, 429 when the daily budget is spent, 502 with the friendly reason for a model
+// failure. Anything untyped is a 502 with this analysis's own message; httpx.Fail logs the cause.
+func modelFailure(err error) error {
+	if _, typed := apperr.As(err); typed {
+		return err
 	}
-	slog.WarnContext(ctx, "analytics insight generation failed", "error", err.Error())
-	message := "The assistant could not complete this analysis. Try again."
-	if inner := errors.Unwrap(err); inner != nil {
-		if prefix, ok := strings.CutSuffix(err.Error(), ": "+inner.Error()); ok && strings.TrimSpace(prefix) != "" {
-			message = prefix
-		}
-	}
-	return fail(502, message)
+	return apperr.Wrap(apperr.KindUpstream, messages.AnalysisFailed, err)
 }
 
 type InsightsResponse struct {
@@ -280,11 +270,11 @@ func (s *Service) insights(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := teamParam(in.TeamID); err != nil {
-		respond(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	if !s.model.Available() {
-		respond(w, r, fail(503, ai.ErrUnconfigured.Error()))
+		httpx.Fail(w, r, ai.ErrUnconfigured)
 		return
 	}
 	p := auth.Current(r.Context())
@@ -312,15 +302,14 @@ func (s *Service) insights(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if analytics.Record.Played == 0 && analytics.Training.Sessions == 0 && analytics.Development.N == 0 {
-		respond(w, r, fail(422, fmt.Sprintf("Nothing is recorded for this team between %s and %s: no completed matches, "+
-			"training sessions or curriculum blocks. Record a result or training feedback, or widen the dates.",
+		httpx.Fail(w, r, fail(422, fmt.Sprintf(messages.AnalyticsNothingIsRecordedForThisTeam,
 			analytics.Window.From, analytics.Window.To)))
 		return
 	}
 	metrics := metricSnapshot(analytics)
 	prompt, err := insightPrompt(analytics, metrics)
 	if err != nil {
-		respond(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	// The model call runs outside any transaction: it can take a minute and must not hold a connection.
@@ -328,12 +317,12 @@ func (s *Service) insights(w http.ResponseWriter, r *http.Request) {
 		Insights []Insight `json:"insights"`
 	}
 	if err := s.model.Generate(r.Context(), p, insightSystem, prompt, insightSchema(), &out); err != nil {
-		respond(w, r, modelFailure(r.Context(), err))
+		httpx.Fail(w, r, modelFailure(err))
 		return
 	}
 	kept, dropped := validInsights(out.Insights, metrics)
 	if len(kept) == 0 && dropped > 0 {
-		respond(w, r, fail(502, "The assistant's insights did not match the computed metrics, so none are shown. Try again."))
+		httpx.Fail(w, r, fail(502, messages.AnalyticsAssistantSInsightsDidNotMatch))
 		return
 	}
 	if !s.run(w, r, func(tx pgx.Tx) error {

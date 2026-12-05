@@ -1,0 +1,111 @@
+# Production override for one DigitalOcean host (docs/operations/deployment.md):
+#   docker compose -f compose.yaml -f compose.prod.yaml up -d --build      (make prod-up)
+# The web runs on Cloudflare Workers, so this host runs the api, the worker and Chroma, and is
+# reached only through the Cloudflare Tunnel below: no container publishes a port on the host.
+# Configuration is the host's .env, started from .env.production.example. Needs Docker Compose
+# 2.24.4 or newer for the !reset and !override tags.
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "5"
+
+# The api, worker and tools load the whole .env through env_file, so the credentials only
+# migrate and the tunnel need are blanked here rather than handed to every process.
+x-production-environment: &production-environment
+  API_ADDR: ":8080"
+  DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL to the coach_app connection string}
+  CHROMA_URL: http://chroma:8000
+  S3_ENDPOINT: ${S3_ENDPOINT:?set S3_ENDPOINT to the R2 or Spaces endpoint}
+  S3_USE_SSL: "true"
+  MIGRATION_DATABASE_URL: ""
+  APP_DB_PASSWORD: ""
+  POSTGRES_PASSWORD: ""
+  CLOUDFLARE_TUNNEL_TOKEN: ""
+
+services:
+  # Only with COMPOSE_PROFILES=bundled-database. Production normally uses a managed database.
+  postgres:
+    profiles: ["bundled-database"]
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+    ports: !reset []
+    restart: unless-stopped
+    logging: *logging
+
+  chroma:
+    ports: !reset []
+    restart: unless-stopped
+    logging: *logging
+
+  # The frozen local image never runs in production: objects live in R2 or Spaces.
+  minio:
+    profiles: ["local-storage"]
+    ports: !reset []
+
+  migrate:
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL to the coach_app connection string}
+      MIGRATION_DATABASE_URL: ${MIGRATION_DATABASE_URL:?set MIGRATION_DATABASE_URL to the owner connection string}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?set APP_DB_PASSWORD for the coach_app role}
+    depends_on:
+      postgres:
+        condition: service_healthy
+        required: false
+    logging: *logging
+
+  api:
+    environment: *production-environment
+    depends_on: !override
+      migrate:
+        condition: service_completed_successfully
+      chroma:
+        condition: service_healthy
+    restart: unless-stopped
+    stop_grace_period: 30s
+    logging: *logging
+
+  worker:
+    environment: *production-environment
+    depends_on: !override
+      migrate:
+        condition: service_completed_successfully
+      chroma:
+        condition: service_healthy
+    restart: unless-stopped
+    stop_grace_period: 30s
+    logging: *logging
+
+  # Fallback to the Workers frontend: COMPOSE_PROFILES=web-container serves the web from this
+  # host, with the tunnel routing coach.weaveward.com to http://web:3000.
+  web:
+    profiles: ["web-container"]
+    ports: !reset []
+    restart: unless-stopped
+    logging: *logging
+
+  seed:
+    environment: *production-environment
+    depends_on: !override
+      migrate:
+        condition: service_completed_successfully
+
+  knowledge-import:
+    environment: *production-environment
+    depends_on: !override
+      migrate:
+        condition: service_completed_successfully
+
+  # Remotely managed tunnel: its public hostnames (coach-api.weaveward.com to http://api:8080)
+  # are configured in the Cloudflare dashboard, and the token is all this host keeps.
+  cloudflared:
+    image: cloudflare/cloudflared:2026.9.3@sha256:072c067d25ccbe61d46e18f0d0723255f2bb5304f7317caa95b27031520ff92c
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?set CLOUDFLARE_TUNNEL_TOKEN from the tunnel's install command}
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    logging: *logging

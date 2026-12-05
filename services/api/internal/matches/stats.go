@@ -2,6 +2,7 @@ package matches
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strconv"
 
@@ -10,6 +11,7 @@ import (
 
 	"github.com/football-coach-ai/api/internal/auth"
 	"github.com/football-coach-ai/api/internal/httpx"
+	"github.com/football-coach-ai/api/internal/messages"
 	"github.com/football-coach-ai/api/internal/store"
 )
 
@@ -97,14 +99,14 @@ const maxSheetLines = 60
 // because the coach is looking at a table, not at identifiers.
 func validateSheet(in *sheetInput) error {
 	if in.StatsVersion == nil || *in.StatsVersion < 0 {
-		return fail(400, "Include the stats_version you are editing (0 when the sheet has never been saved).")
+		return fail(400, messages.MatchesIncludeStatsVersionYouAreEditing)
 	}
 	// A missing list must not read as "clear the sheet": only an explicit [] does that.
 	if in.Items == nil {
-		return fail(400, "Include items: every player line on the sheet, or an empty list to clear it.")
+		return fail(400, messages.MatchesIncludeItemsEveryPlayerLineOn)
 	}
 	if len(in.Items) > maxSheetLines {
-		return fail(400, "A player sheet can hold at most "+strconv.Itoa(maxSheetLines)+" players.")
+		return fail(400, fmt.Sprintf(messages.MatchesPlayerSheetCanHoldAtMost, strconv.Itoa(maxSheetLines)))
 	}
 	seen := map[string]bool{}
 	starters := 0
@@ -113,14 +115,14 @@ func validateSheet(in *sheetInput) error {
 		item := &in.Items[index]
 		line := "Line " + strconv.Itoa(index+1) + ": "
 		if !auth.ValidID(item.PlayerID) {
-			return fail(400, line+"player_id must be a valid player identifier.")
+			return fail(400, fmt.Sprintf(messages.MatchesPlayerIDMustBeValidPlayer2, line))
 		}
 		if seen[item.PlayerID] {
-			return fail(400, line+"this player already appears on the sheet.")
+			return fail(400, fmt.Sprintf(messages.MatchesThisPlayerAlreadyAppearsOnSheet, line))
 		}
 		seen[item.PlayerID] = true
 		if item.Minutes == nil || *item.Minutes < 0 || *item.Minutes > 150 {
-			return fail(400, line+"minutes played must be between 0 and 150.")
+			return fail(400, fmt.Sprintf(messages.MatchesMinutesPlayedMustBeBetween0, line))
 		}
 		if item.Goals == nil {
 			item.Goals = &zero
@@ -165,7 +167,7 @@ func validateSheet(in *sheetInput) error {
 		}
 	}
 	if starters > 11 {
-		return fail(400, "At most 11 players can be marked as starters.")
+		return fail(400, messages.MatchesAtMost11PlayersCanBe)
 	}
 	return nil
 }
@@ -184,7 +186,7 @@ func (s *Service) replacePlayerStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := validateSheet(&in); err != nil {
-		respond(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	id := chi.URLParam(r, "match")
@@ -196,10 +198,10 @@ func (s *Service) replacePlayerStats(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if match.StatsVersion != *in.StatsVersion {
-			return fail(409, "The player sheet changed since you opened it. Reload and reapply your edits.")
+			return fail(409, messages.MatchesPlayerSheetChangedSinceYouOpened)
 		}
 		if match.Status != "COMPLETED" && len(in.Items) > 0 {
-			return fail(409, "Mark the match as COMPLETED with its score before recording player statistics.")
+			return fail(409, messages.MatchesMarkMatchAsCompletedWithIts)
 		}
 		ids := make([]string, 0, len(in.Items))
 		goals := 0
@@ -213,10 +215,10 @@ func (s *Service) replacePlayerStats(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if squad != len(ids) {
-			return fail(400, "Every player on the sheet must belong to this match's team.")
+			return fail(400, messages.MatchesEveryPlayerOnSheetMustBelong)
 		}
 		if match.ScoreFor != nil && goals > *match.ScoreFor {
-			return fail(400, "Players are credited with "+strconv.Itoa(goals)+" goals but the team scored "+strconv.Itoa(*match.ScoreFor)+".")
+			return fail(400, fmt.Sprintf(messages.MatchesPlayersAreCreditedWithGoalsBut, strconv.Itoa(goals), strconv.Itoa(*match.ScoreFor)))
 		}
 		if _, err := tx.Exec(r.Context(), `DELETE FROM player_match_stats WHERE organization_id=$1 AND match_id=$2`, p.OrganizationID, id); err != nil {
 			return err

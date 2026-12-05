@@ -1,0 +1,26 @@
+package messages
+
+const (
+	CalendarTeamIDTrainingIDAndFacility              = "team_id, training_id and facility_id must be UUIDs"
+	CalendarProvideTitleOfAtMost300                  = "Provide a title of at most 300 characters, location at most 1000, and description at most 10000"
+	CalendarUnsupportedEventType                     = "Unsupported event_type"
+	CalendarTrainingPlanMustBeScheduledAs            = "A training plan must be scheduled as a TRAINING event"
+	CalendarTimezoneMustBeNamedIANATime              = "timezone must be a named IANA time zone, for example Europe/London"
+	CalendarTimezoneMustBeValidIANATime              = "timezone must be a valid IANA time zone"
+	CalendarStartMustBeRFC3339WithExplicit           = "Start must be RFC3339 with an explicit UTC offset"
+	CalendarEndMustBeRFC3339WithExplicit             = "End must be RFC3339 with an explicit UTC offset"
+	CalendarEndMustBeAfterStart                      = "End must be after start"
+	CalendarCalendarQueriesMustSpanAtMost            = "Calendar queries must span at most 366 days"
+	CalendarTeamIDMustBeUUID                         = "team_id must be a UUID"
+	CalendarCalendarAccessIsNotPermitted             = "Calendar access is not permitted"
+	CalendarTooManyEventsChooseSmallerDate           = "Too many events; choose a smaller date range or one team"
+	CalendarValidEventAndVersionAreRequired          = "A valid event and version are required"
+	CalendarEventChangedReloadBeforeEditing          = "Event changed; reload before editing"
+	CalendarCancelledEventsCannotBeEditedCreate      = "Cancelled events cannot be edited; create a new event"
+	CalendarEventSTeamAndTrainingLink                = "An event's team and training link cannot be changed; cancel it and schedule a new event"
+	CalendarFacilityNotFound                         = "Facility not found"
+	CalendarTrainingBelongsToDifferentTeam           = "Training belongs to a different team"
+	CalendarOnlyApprovedPlansMayBeScheduled          = "Only approved plans may be scheduled; existing linked plans must remain scheduled"
+	CalendarCancellationRequiresValidEventVersionAnd = "Cancellation requires a valid event, version and confirmed=true"
+	CalendarEventChangedReloadBeforeCancelling       = "Event changed; reload before cancelling"
+)

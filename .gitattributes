@@ -1,3 +1,7 @@
 # A PDF without a NUL byte looks like text to Git, and line-ending conversion on checkout would
 # shift its byte offsets and corrupt it. The seed's scanned-sheet sample is such a file.
 *.pdf binary
+
+# gofmt treats a carriage return as a formatting difference, so Go sources keep LF endings on
+# every checkout, including Windows, and `make fmt-check` means the same thing everywhere.
+*.go text eol=lf

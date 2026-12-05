@@ -13,9 +13,17 @@ import (
 	"strings"
 	"time"
 
+	"github.com/football-coach-ai/api/internal/apperr"
 	"github.com/football-coach-ai/api/internal/config"
+	"github.com/football-coach-ai/api/internal/messages"
 	"github.com/google/uuid"
 )
+
+// CodeSearchUnconfigured tells the web app semantic search is switched off on this server. The
+// missing setting is named in the startup log (config.Gaps), not to the coach.
+const CodeSearchUnconfigured = "search_unconfigured"
+
+var ErrSearchUnconfigured = apperr.Coded(apperr.KindUnavailable, CodeSearchUnconfigured, messages.SearchUnconfigured)
 
 type Chroma struct {
 	cfg    config.Config
@@ -49,7 +57,7 @@ func (c *Chroma) path() string {
 }
 func (c *Chroma) request(ctx context.Context, method, path string, body, out any) (int, error) {
 	if !c.Configured() {
-		return 0, fmt.Errorf("Chroma is not configured; set CHROMA_URL")
+		return 0, ErrSearchUnconfigured
 	}
 	var reader io.Reader
 	if body != nil {

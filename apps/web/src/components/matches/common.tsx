@@ -2,8 +2,9 @@
 
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
-import { errorMessage } from "../../lib/api";
+import { errorMessage, errorReference } from "../../lib/api";
 import { isConflict, type MatchResult } from "../../lib/matches";
+import { ErrorReference } from "../error-reference";
 
 const results: Record<MatchResult, { letter: string; label: string; className: string }> = {
   WIN: { letter: "W", label: "Win", className: "win" },
@@ -29,6 +30,7 @@ export function ActionError({ error, onReload }: { error: unknown; onReload?: ()
   return (
     <div className="notice error" role="alert">
       {errorMessage(error)}
+      <ErrorReference reference={errorReference(error)} />
       {isConflict(error) && onReload && (
         <div style={{ marginTop: 8 }}>
           <button className="button secondary small" type="button" onClick={onReload}>Reload latest version</button>

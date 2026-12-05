@@ -1082,12 +1082,12 @@ Build-up under pressure
 
 Activities:
 
-1. Movement + ball activation — 10 min
-2. Receiving under pressure — 15 min
-3. 4v4+3 positional game — 20 min
-4. 7v7 build-up game — 25 min
-5. Match game — 15 min
-6. Reflection — 5 min
+1. Movement + ball activation: 10 min
+2. Receiving under pressure: 15 min
+3. 4v4+3 positional game: 20 min
+4. 7v7 build-up game: 25 min
+5. Match game: 15 min
+6. Reflection: 5 min
 
 Equipment:
 
@@ -2292,7 +2292,7 @@ Show actionable error states.
 
 Implement in phases.
 
-## Phase 1 — Foundation
+## Phase 1: Foundation
 
 Authentication
 
@@ -2308,7 +2308,7 @@ Internal calendar
 
 Training database
 
-## Phase 2 — AI Coach
+## Phase 2: AI Coach
 
 Gemini chat
 
@@ -2320,7 +2320,7 @@ team context
 
 training generation
 
-## Phase 3 — RAG
+## Phase 3: RAG
 
 document upload
 
@@ -2334,7 +2334,7 @@ hybrid retrieval
 
 citations
 
-## Phase 4 — Football Intelligence
+## Phase 4: Football Intelligence
 
 match data
 
@@ -2346,7 +2346,7 @@ AI team analysis
 
 AI player analysis
 
-## Phase 5 — Curriculum
+## Phase 5: Curriculum
 
 curriculum generator
 
@@ -2356,7 +2356,7 @@ schedule curriculum
 
 adaptive recommendations
 
-## Phase 6 — Integrations
+## Phase 6: Integrations
 
 Google Calendar
 
@@ -2364,7 +2364,7 @@ Google Classroom
 
 notifications
 
-## Phase 7 — Analytics
+## Phase 7: Analytics
 
 team trends
 

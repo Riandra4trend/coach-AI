@@ -114,7 +114,7 @@ func (s *Service) teamAnalytics(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	teamID := query.Get("team_id")
 	if err := teamParam(teamID); err != nil {
-		respond(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	p := auth.Current(r.Context())

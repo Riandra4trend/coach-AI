@@ -1,7 +1,6 @@
 package analytics
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -9,6 +8,8 @@ import (
 	"time"
 
 	"github.com/football-coach-ai/api/internal/ai"
+	"github.com/football-coach-ai/api/internal/apperr"
+	"github.com/football-coach-ai/api/internal/messages"
 )
 
 func sampleAnalytics(t *testing.T) TeamAnalytics {
@@ -113,11 +114,11 @@ func utf8Valid(s string) bool { return strings.ToValidUTF8(s, "?") == s }
 
 func TestModelFailureMapping(t *testing.T) {
 	status := func(err error) (int, string) {
-		var api *apiError
-		if !errors.As(modelFailure(context.Background(), err), &api) {
+		failure, ok := apperr.As(modelFailure(err))
+		if !ok {
 			t.Fatalf("not an api error: %v", err)
 		}
-		return api.status, api.message
+		return failure.Status(), failure.Message
 	}
 	if code, _ := status(ai.ErrUnconfigured); code != 503 {
 		t.Fatalf("unconfigured: %d", code)
@@ -125,8 +126,8 @@ func TestModelFailureMapping(t *testing.T) {
 	if code, message := status(ai.ErrBudget); code != 429 || message != ai.ErrBudget.Error() {
 		t.Fatalf("budget: %d %s", code, message)
 	}
-	wrapped := fmt.Errorf("%s: %w", "Gemini is rate limiting this project right now. Try again shortly.", errors.New("googleapi: 429 quota"))
-	if code, message := status(wrapped); code != 502 || message != "Gemini is rate limiting this project right now. Try again shortly." {
+	friendly := apperr.Wrap(apperr.KindUpstream, messages.ModelRateLimited, errors.New("googleapi: 429 quota"))
+	if code, message := status(fmt.Errorf("round 1: %w", friendly)); code != 502 || message != messages.ModelRateLimited {
 		t.Fatalf("wrapped: %d %q", code, message)
 	}
 	if code, message := status(errors.New("connection reset")); code != 502 || !strings.Contains(message, "Try again") ||

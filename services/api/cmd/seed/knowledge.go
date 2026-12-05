@@ -36,7 +36,8 @@ func uploadDocuments(ctx context.Context, cfg config.Config, db *store.Store, or
 		return 0, err
 	}
 	if files == nil {
-		return 0, storage.ErrUnavailable
+		// The operator running the seed is the one who can fix it, so name the settings.
+		return 0, fmt.Errorf("%w (set S3_ENDPOINT, S3_ACCESS_KEY, S3_SECRET_KEY and S3_BUCKET)", storage.ErrUnavailable)
 	}
 	queue, err := river.NewClient(riverpgxv5.New(db.Pool), &river.Config{})
 	if err != nil {

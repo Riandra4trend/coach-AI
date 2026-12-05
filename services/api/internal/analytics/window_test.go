@@ -1,9 +1,10 @@
 package analytics
 
 import (
-	"errors"
 	"testing"
 	"time"
+
+	"github.com/football-coach-ai/api/internal/apperr"
 )
 
 func mustLocation(t *testing.T, name string) *time.Location {
@@ -56,8 +57,7 @@ func TestParseWindowBoundsAndValidation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			w, err := parseWindow(tc.from, tc.to, now, time.UTC)
 			if tc.wantErr {
-				var api *apiError
-				if !errors.As(err, &api) || api.status != 400 {
+				if failure, ok := apperr.As(err); !ok || failure.Status() != 400 {
 					t.Fatalf("want a 400 validation error, got %v (%+v)", err, w)
 				}
 				return

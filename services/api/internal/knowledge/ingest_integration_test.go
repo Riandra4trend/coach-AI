@@ -13,6 +13,7 @@ import (
 	"github.com/riverqueue/river"
 
 	"github.com/football-coach-ai/api/internal/config"
+	"github.com/football-coach-ai/api/internal/messages"
 	"github.com/football-coach-ai/api/internal/rag"
 	"github.com/football-coach-ai/api/internal/storage"
 	"github.com/football-coach-ai/api/internal/store"
@@ -286,7 +287,9 @@ func TestIngestionWithoutEmbeddingsIndexesForKeywordSearch(t *testing.T) {
 		t.Fatalf("without embeddings the job completes as keyword-only: %v", err)
 	}
 	state := b.state(args.DocumentID)
-	if state.status != StatusKeywordOnly || state.active != 1 || state.chunks == 0 || !strings.Contains(state.message, "GEMINI_API_KEY") {
+	// The coach reads why the document is keyword-only; the missing settings are for the log.
+	if state.status != StatusKeywordOnly || state.active != 1 || state.chunks == 0 || state.message != messages.DocumentKeywordOnly ||
+		strings.Contains(state.message, "GEMINI_API_KEY") {
 		t.Fatalf("without embeddings: %+v", state)
 	}
 	if found, mode := b.search("quokkatrigger"); mode != "keyword" || len(found) == 0 {

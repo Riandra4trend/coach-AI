@@ -5,21 +5,20 @@ package matches
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"google.golang.org/genai"
 
 	"github.com/football-coach-ai/api/internal/ai"
+	"github.com/football-coach-ai/api/internal/apperr"
 	"github.com/football-coach-ai/api/internal/auth"
 	"github.com/football-coach-ai/api/internal/config"
 	"github.com/football-coach-ai/api/internal/httpx"
+	"github.com/football-coach-ai/api/internal/messages"
 	"github.com/football-coach-ai/api/internal/rag"
 	"github.com/football-coach-ai/api/internal/store"
 )
@@ -67,65 +66,31 @@ func (s *Service) Routes(r chi.Router) {
 	r.With(read).Delete("/observations/{observation}", s.deleteObservation)
 }
 
-type apiError struct {
-	status  int
-	message string
-}
-
-func (e *apiError) Error() string { return e.message }
+// fail is an error with the status and message the coach should see. Database errors, forbidden
+// teams and the assistant's sentinels are mapped once, and 5xx logged with their cause, by httpx.Fail.
 func fail(status int, message string) error {
-	return &apiError{status, message}
+	return apperr.FromStatus(status, message)
 }
 
-// modelError is a model failure the coach can act on; the cause is logged, not shown.
-type modelError struct {
-	message string
-	cause   error
+// modelError is a model failure the coach can act on: a 502 with this message; the cause is
+// logged, not shown.
+func modelError(message string, cause error) error {
+	return apperr.Wrap(apperr.KindUpstream, message, cause)
 }
 
-func (e *modelError) Error() string { return e.message + ": " + e.cause.Error() }
-func (e *modelError) Unwrap() error { return e.cause }
-
-func respond(w http.ResponseWriter, r *http.Request, err error) {
-	status, message := 500, "The request could not be completed; please retry."
-	var api *apiError
-	var model *modelError
-	var pg *pgconn.PgError
-	switch {
-	case errors.As(err, &api):
-		status, message = api.status, api.message
-	case errors.Is(err, ai.ErrUnconfigured):
-		status, message = 503, "AI match reviews are unavailable: "+ai.ErrUnconfigured.Error()+"."
-	case errors.Is(err, ai.ErrBudget):
-		status, message = 429, ai.ErrBudget.Error()
-	case errors.As(err, &model):
-		status, message = 502, model.message
-	case errors.Is(err, auth.ErrForbidden):
-		status, message = 403, "You do not have access to this team."
-	case errors.Is(err, pgx.ErrNoRows):
-		status, message = 404, "Resource not found."
-	case errors.As(err, &pg):
-		switch pg.Code {
-		case "23505":
-			status, message = 409, "That record already exists."
-		case "23503":
-			status, message = 400, "A referenced record is unavailable in this organization."
-		case "23514", "22P02", "22007", "22008", "22003":
-			status, message = 400, "One or more values are outside the permitted range."
-		case "23P01":
-			status, message = 409, "That conflicts with an existing record."
-		}
+// reviewFailure keeps the assistant's typed errors (a model failure already carries the sentence
+// the coach should read) and hides anything else behind the review's own message.
+func reviewFailure(err error) error {
+	if _, typed := apperr.As(err); typed {
+		return err
 	}
-	if status >= 500 {
-		slog.ErrorContext(r.Context(), "matches request failed", "path", r.URL.Path, "status", status, "error", err.Error())
-	}
-	httpx.Error(w, status, message)
+	return modelError(messages.ReviewFailed, err)
 }
 
 func (s *Service) run(w http.ResponseWriter, r *http.Request, fn func(tx pgx.Tx) error) bool {
 	p := auth.Current(r.Context())
 	if err := s.store.WithIdentity(r.Context(), p.OrganizationID, p.UserID, fn); err != nil {
-		respond(w, r, err)
+		httpx.Fail(w, r, err)
 		return false
 	}
 	return true

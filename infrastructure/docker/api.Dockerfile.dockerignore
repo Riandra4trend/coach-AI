@@ -1,0 +1,10 @@
+bin
+api
+worker
+migrate
+seed
+knowledge-import
+*.test
+*.out
+.env
+.env.*

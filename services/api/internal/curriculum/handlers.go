@@ -11,6 +11,7 @@ import (
 
 	"github.com/football-coach-ai/api/internal/auth"
 	"github.com/football-coach-ai/api/internal/httpx"
+	"github.com/football-coach-ai/api/internal/messages"
 	"github.com/football-coach-ai/api/internal/store"
 )
 
@@ -20,7 +21,7 @@ func (s *Service) list(w http.ResponseWriter, r *http.Request) {
 	switch status {
 	case "", statusDraft, statusActive, statusCompleted, statusArchived:
 	default:
-		respond(w, r, fail(400, "status must be DRAFT, ACTIVE, COMPLETED or ARCHIVED."))
+		httpx.Fail(w, r, fail(400, messages.CurriculumStatusMustBeDraftActiveCompleted))
 		return
 	}
 	p := auth.Current(r.Context())
@@ -86,7 +87,7 @@ type createInput struct {
 func (in *createInput) clean() error {
 	var err error
 	if !auth.ValidID(in.TeamID) {
-		return fail(400, "team_id must be a team identifier.")
+		return fail(400, messages.CurriculumTeamIDMustBeTeamIdentifier)
 	}
 	if in.Title, err = text(in.Title, titleMax, "Title", true); err != nil {
 		return err
@@ -104,7 +105,7 @@ func (in *createInput) clean() error {
 		return err
 	}
 	if in.SessionsPerWeek < 0 || in.SessionsPerWeek > maxSessionsPerWeek {
-		return fail(400, "sessions_per_week must be between 1 and 7.")
+		return fail(400, messages.CurriculumSessionsPerWeekMustBeBetween)
 	}
 	if in.start, err = parseDate(in.StartDate, "start_date"); err != nil {
 		return err
@@ -115,7 +116,7 @@ func (in *createInput) clean() error {
 	in.StartDate, in.EndDate = formatDate(in.start), formatDate(in.end)
 	for index := range in.Blocks {
 		if in.Blocks[index].ID != "" {
-			return fail(400, "New blocks must not carry an id.")
+			return fail(400, messages.CurriculumNewBlocksMustNotCarryID)
 		}
 		if err := in.Blocks[index].clean(index + 1); err != nil {
 			return err
@@ -130,7 +131,7 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := in.clean(); err != nil {
-		respond(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	p := auth.Current(r.Context())
@@ -245,7 +246,7 @@ func planEdit(p auth.Principal, current Curriculum, existing []Block, in patchIn
 	}
 	if in.SessionsPerWeek != nil {
 		if *in.SessionsPerWeek < 1 || *in.SessionsPerWeek > maxSessionsPerWeek {
-			return editPlan{}, fail(400, "sessions_per_week must be between 1 and 7.")
+			return editPlan{}, fail(400, messages.CurriculumSessionsPerWeekMustBeBetween)
 		}
 		next.SessionsPerWeek = *in.SessionsPerWeek
 	}
@@ -283,7 +284,7 @@ func planEdit(p auth.Principal, current Curriculum, existing []Block, in patchIn
 			if block.ID != "" {
 				previous, ok := byID[block.ID]
 				if !ok || kept[block.ID] {
-					return editPlan{}, fail(400, fmt.Sprintf("Block %d refers to a block that is not part of this curriculum.", index+1))
+					return editPlan{}, fail(400, fmt.Sprintf(messages.CurriculumBlockRefersToBlockThatIs, index+1))
 				}
 				kept[block.ID] = true
 				if previous.Sequence != index+1 {
@@ -300,7 +301,7 @@ func planEdit(p auth.Principal, current Curriculum, existing []Block, in patchIn
 				if previous.StartDate != block.StartDate || previous.EndDate != block.EndDate {
 					plan.structural = true
 					if current.Status == statusActive && locked(previous) {
-						return editPlan{}, fail(409, fmt.Sprintf("Block %q has scheduled or completed sessions, so its dates are fixed while the curriculum is active.", previous.Title))
+						return editPlan{}, fail(409, fmt.Sprintf(messages.CurriculumBlockHasScheduledOrCompletedSessions, previous.Title))
 					}
 				}
 			}
@@ -311,13 +312,13 @@ func planEdit(p auth.Principal, current Curriculum, existing []Block, in patchIn
 			}
 			plan.structural = true
 			if locked(block) {
-				return editPlan{}, fail(409, fmt.Sprintf("Block %q has scheduled or completed sessions. Unlink them, or cancel their calendar events, before removing the block.", block.Title))
+				return editPlan{}, fail(409, fmt.Sprintf(messages.CurriculumBlockHasScheduledOrCompletedSessions2, block.Title))
 			}
 			plan.removed = append(plan.removed, block)
 		}
 	}
 	if current.Status == statusActive && plan.structural && !auth.HasPermission(p, "training:approve") {
-		return editPlan{}, fail(403, "Changing the blocks or dates of an active curriculum needs the training:approve permission. Text edits do not.")
+		return editPlan{}, fail(403, messages.CurriculumChangingBlocksOrDatesOfActive)
 	}
 	if err := validateStructure(plan.start, plan.end, plan.blocks); err != nil {
 		return editPlan{}, err
@@ -351,7 +352,7 @@ func (s *Service) update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.Version < 1 {
-		respond(w, r, fail(400, "Include the version you are editing."))
+		httpx.Fail(w, r, fail(400, messages.CurriculumIncludeVersionYouAreEditing))
 		return
 	}
 	p := auth.Current(r.Context())
@@ -363,7 +364,7 @@ func (s *Service) update(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if current.Version != in.Version {
-			return fail(409, "This curriculum changed since you opened it. Reload and reapply your edits.")
+			return fail(409, messages.CurriculumThisCurriculumChangedSinceYouOpened)
 		}
 		existing, err := loadBlocks(ctx, tx, p.OrganizationID, current.ID)
 		if err != nil {
@@ -439,7 +440,7 @@ func replaceBlocks(ctx context.Context, tx pgx.Tx, orgID, curriculumID string, p
 			return err
 		}
 		if tag.RowsAffected() != 1 {
-			return fail(409, "A block changed while you were editing. Reload and reapply your edits.")
+			return fail(409, messages.CurriculumBlockChangedWhileYouWereEditing)
 		}
 		// A link to an outline that no longer exists stays linked to the block, just not to an outline.
 		if _, err := tx.Exec(ctx, `UPDATE curriculum_session_templates SET outline_index=NULL
@@ -462,7 +463,7 @@ func checkActiveOverlap(ctx context.Context, tx pgx.Tx, c Curriculum, start, end
 	if err != nil {
 		return err
 	}
-	return fail(409, fmt.Sprintf("%q is already active for this team over these dates. Complete or archive it first.", title))
+	return fail(409, fmt.Sprintf(messages.CurriculumIsAlreadyActiveForThisTeam, title))
 }
 
 // Lifecycle --------------------------------------------------------------------
@@ -481,7 +482,7 @@ func (s *Service) approve(w http.ResponseWriter, r *http.Request) {
 	p := auth.Current(r.Context())
 	s.transition(w, r, in.Version, func(ctx context.Context, tx pgx.Tx, c Curriculum) error {
 		if c.Status != statusDraft {
-			return fail(409, "Only draft curricula can be approved. This curriculum is "+c.Status+".")
+			return fail(409, fmt.Sprintf(messages.CurriculumOnlyDraftCurriculaCanBeApproved, c.Status))
 		}
 		var blocks int
 		if err := tx.QueryRow(ctx, `SELECT count(*) FROM curriculum_blocks WHERE organization_id=$1 AND curriculum_id=$2`,
@@ -489,7 +490,7 @@ func (s *Service) approve(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if blocks == 0 {
-			return fail(409, "Add at least one block before approving this curriculum.")
+			return fail(409, messages.CurriculumAddAtLeastOneBlockBefore)
 		}
 		location, err := organizationLocation(ctx, tx)
 		if err != nil {
@@ -500,7 +501,7 @@ func (s *Service) approve(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if end.Before(dateOf(s.now(), location)) {
-			return fail(409, fmt.Sprintf("This curriculum ended on %s. Move its dates before approving it.", humanDate(end)))
+			return fail(409, fmt.Sprintf(messages.CurriculumThisCurriculumEndedOnMoveIts, humanDate(end)))
 		}
 		if err := checkActiveOverlap(ctx, tx, c, c.StartDate, c.EndDate); err != nil {
 			return err
@@ -521,7 +522,7 @@ func (s *Service) complete(w http.ResponseWriter, r *http.Request) {
 	}
 	s.transition(w, r, in.Version, func(ctx context.Context, tx pgx.Tx, c Curriculum) error {
 		if c.Status != statusActive {
-			return fail(409, "Only an active curriculum can be completed. This curriculum is "+c.Status+".")
+			return fail(409, fmt.Sprintf(messages.CurriculumOnlyActiveCurriculumCanBeCompleted, c.Status))
 		}
 		if _, err := tx.Exec(ctx, `UPDATE curricula SET status='COMPLETED',version=version+1,updated_at=now()
 		 WHERE organization_id=$1 AND id=$2 AND version=$3`, c.OrganizationID, c.ID, in.Version); err != nil {
@@ -540,17 +541,17 @@ func (s *Service) archive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !in.Confirmed {
-		respond(w, r, fail(400, "Archiving requires confirmed=true."))
+		httpx.Fail(w, r, fail(400, messages.CurriculumArchivingRequiresConfirmedTrue))
 		return
 	}
 	p := auth.Current(r.Context())
 	s.transition(w, r, in.Version, func(ctx context.Context, tx pgx.Tx, c Curriculum) error {
 		switch c.Status {
 		case statusArchived:
-			return fail(409, "This curriculum is already archived.")
+			return fail(409, messages.CurriculumThisCurriculumIsAlreadyArchived)
 		case statusActive, statusCompleted:
 			if !auth.HasPermission(p, "training:approve") {
-				return fail(403, "Archiving an approved curriculum needs the training:approve permission.")
+				return fail(403, messages.CurriculumArchivingApprovedCurriculumNeedsTrainingApprove)
 			}
 		}
 		if _, err := tx.Exec(ctx, `UPDATE curricula SET status='ARCHIVED',version=version+1,updated_at=now()
@@ -564,7 +565,7 @@ func (s *Service) archive(w http.ResponseWriter, r *http.Request) {
 // transition runs a version-checked lifecycle change and answers with the updated curriculum.
 func (s *Service) transition(w http.ResponseWriter, r *http.Request, version int, change func(ctx context.Context, tx pgx.Tx, c Curriculum) error) {
 	if version < 1 {
-		respond(w, r, fail(400, "Include the version you reviewed."))
+		httpx.Fail(w, r, fail(400, messages.CurriculumIncludeVersionYouReviewed))
 		return
 	}
 	var detail Detail
@@ -575,7 +576,7 @@ func (s *Service) transition(w http.ResponseWriter, r *http.Request, version int
 			return err
 		}
 		if c.Version != version {
-			return fail(409, "This curriculum changed since you reviewed it. Reload before continuing.")
+			return fail(409, messages.CurriculumThisCurriculumChangedSinceYouReviewed)
 		}
 		if err := change(ctx, tx, c); err != nil {
 			return err

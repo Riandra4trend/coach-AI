@@ -1,0 +1,8 @@
+pre-push:
+  parallel: true
+  jobs:
+    - name: go vet + go test
+      run: go -C services/api vet ./... && go -C services/api test ./...
+
+    - name: web typecheck
+      run: npm --prefix apps/web run typecheck

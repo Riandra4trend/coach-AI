@@ -3,6 +3,14 @@ name: football-coach-ai
 # Images are pinned by digest so a rebuilt environment matches the one that was tested.
 x-postgres-image: &postgres-image postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
 
+# Every Go command ships in one image. The build stamps it with the root package.json version,
+# which `make up` passes as APP_VERSION; a plain `docker compose up --build` stamps `dev`.
+x-api-build: &api-build
+  context: ./services/api
+  dockerfile: ../../infrastructure/docker/api.Dockerfile
+  args:
+    APP_VERSION: ${APP_VERSION:-dev}
+
 services:
   postgres:
     image: *postgres-image
@@ -59,9 +67,7 @@ services:
       retries: 20
 
   migrate:
-    build:
-      context: ./services/api
-      dockerfile: ../../infrastructure/docker/api.Dockerfile
+    build: *api-build
     command: ["/app/migrate"]
     environment:
       APP_ENV: ${APP_ENV:-development}
@@ -75,9 +81,7 @@ services:
         condition: service_healthy
 
   api:
-    build:
-      context: ./services/api
-      dockerfile: ../../infrastructure/docker/api.Dockerfile
+    build: *api-build
     command: ["/app/api"]
     env_file: [.env]
     environment: &service-environment
@@ -95,16 +99,15 @@ services:
         condition: service_healthy
       minio:
         condition: service_healthy
+    # Readiness, not liveness: whatever waits for a healthy api also needs its database.
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/healthz || exit 1"]
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/ready || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 10
 
   worker:
-    build:
-      context: ./services/api
-      dockerfile: ../../infrastructure/docker/api.Dockerfile
+    build: *api-build
     command: ["/app/worker"]
     env_file: [.env]
     environment: *service-environment
@@ -120,6 +123,8 @@ services:
     build:
       context: ./apps/web
       dockerfile: ../../infrastructure/docker/web.Dockerfile
+      args:
+        APP_VERSION: ${APP_VERSION:-dev}
     environment:
       API_INTERNAL_URL: http://api:8080
       NODE_ENV: production
@@ -135,9 +140,7 @@ services:
   # The tools profile keeps them out of `docker compose up`.
   seed:
     profiles: ["tools"]
-    build:
-      context: ./services/api
-      dockerfile: ../../infrastructure/docker/api.Dockerfile
+    build: *api-build
     entrypoint: ["/app/seed"]
     env_file: [.env]
     environment: *service-environment
@@ -149,9 +152,7 @@ services:
 
   knowledge-import:
     profiles: ["tools"]
-    build:
-      context: ./services/api
-      dockerfile: ../../infrastructure/docker/api.Dockerfile
+    build: *api-build
     entrypoint: ["/app/knowledge-import", "-manifest", "/knowledge/manifest.json"]
     env_file: [.env]
     environment: *service-environment

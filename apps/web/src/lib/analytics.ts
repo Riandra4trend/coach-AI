@@ -2,6 +2,8 @@
 // (the Go structs are the source of truth). Every average or rate carries the sample size n, and a
 // null value means "no data", never zero.
 
+import { NOT_SET } from "./format";
+
 export type Average = { value: number | null; n: number };
 export type Rate = Average & { numerator: number; denominator: number };
 export type Total = Average;
@@ -217,11 +219,11 @@ export function rangeProblem(from: string, to: string): string {
 // Formatting -----------------------------------------------------------------------------------
 
 export function formatNumber(value: number | null | undefined, digits = 1): string {
-  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
+  if (value === null || value === undefined || !Number.isFinite(value)) return NOT_SET;
   return new Intl.NumberFormat(undefined, { maximumFractionDigits: digits }).format(value);
 }
 export function formatPct(value: number | null | undefined, digits = 1): string {
-  return value === null || value === undefined ? "—" : `${formatNumber(value, digits)}%`;
+  return value === null || value === undefined ? NOT_SET : `${formatNumber(value, digits)}%`;
 }
 export function sample(n: number, noun = "matches"): string {
   return n === 0 ? `no ${noun} with data` : `n = ${n}`;

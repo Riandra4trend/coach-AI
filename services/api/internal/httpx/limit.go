@@ -5,7 +5,15 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	"github.com/football-coach-ai/api/internal/apperr"
+	"github.com/football-coach-ai/api/internal/messages"
 )
+
+// CodeClientRateLimited marks the per-client limiter, as opposed to an organization's AI budget.
+const CodeClientRateLimited = "client_rate_limited"
+
+var errClientRateLimited = apperr.Coded(apperr.KindRateLimited, CodeClientRateLimited, messages.ClientRateLimited)
 
 // RateLimit is a per-client token bucket. It protects the API from a single noisy client;
 // per-organization AI budgets and database constraints remain the authoritative limits.
@@ -62,7 +70,7 @@ func (l *RateLimit) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !l.allow(clientKey(r)) {
 			w.Header().Set("Retry-After", "30")
-			Error(w, http.StatusTooManyRequests, "Too many requests from this client. Wait a moment and retry.")
+			Fail(w, r, errClientRateLimited)
 			return
 		}
 		next.ServeHTTP(w, r)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"net/http"
 	"net/url"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/football-coach-ai/api/internal/auth"
 	"github.com/football-coach-ai/api/internal/httpx"
+	"github.com/football-coach-ai/api/internal/messages"
 	"github.com/football-coach-ai/api/internal/store"
 )
 
@@ -163,7 +165,7 @@ const kickOffAllowance = 15 * time.Minute
 
 func countField(value *int, max int, label string) error {
 	if value != nil && (*value < 0 || *value > max) {
-		return fail(400, label+" must be between 0 and "+strconv.Itoa(max)+".")
+		return fail(400, fmt.Sprintf(messages.MatchesMustBeBetween0And, label, strconv.Itoa(max)))
 	}
 	return nil
 }
@@ -173,10 +175,10 @@ func completedWithin(done, attempted *int, doneLabel, attemptedLabel string) err
 		return nil
 	}
 	if attempted == nil {
-		return fail(400, "Record "+attemptedLabel+" alongside "+doneLabel+".")
+		return fail(400, fmt.Sprintf(messages.MatchesRecordAlongside, attemptedLabel, doneLabel))
 	}
 	if *done > *attempted {
-		return fail(400, strings.ToUpper(doneLabel[:1])+doneLabel[1:]+" cannot exceed "+attemptedLabel+".")
+		return fail(400, fmt.Sprintf(messages.MatchesCannotExceed, strings.ToUpper(doneLabel[:1]), doneLabel[1:], attemptedLabel))
 	}
 	return nil
 }
@@ -196,7 +198,7 @@ func (in *matchFields) clean(now time.Time) (time.Time, error) {
 	var err error
 	in.Opponent = strings.TrimSpace(in.Opponent)
 	if in.Opponent == "" || tooLong(in.Opponent, 160) {
-		return time.Time{}, fail(400, "Opponent is required and must be at most 160 characters.")
+		return time.Time{}, fail(400, messages.MatchesOpponentIsRequiredAndMustBe)
 	}
 	in.Competition, in.Location, in.Formation = text(in.Competition, 120), text(in.Location, 200), text(in.Formation, 40)
 	in.Notes = text(in.Notes, 4000)
@@ -205,25 +207,25 @@ func (in *matchFields) clean(now time.Time) (time.Time, error) {
 		in.MatchType = "LEAGUE"
 	}
 	if !matchTypes[in.MatchType] {
-		return time.Time{}, fail(400, "Match type must be LEAGUE, CUP, FRIENDLY, TOURNAMENT or INTERNAL.")
+		return time.Time{}, fail(400, messages.MatchesMatchTypeMustBeLeagueCup)
 	}
 	in.Venue = strings.ToUpper(strings.TrimSpace(in.Venue))
 	if !venues[in.Venue] {
-		return time.Time{}, fail(400, "Venue must be HOME, AWAY or NEUTRAL, or empty when not recorded.")
+		return time.Time{}, fail(400, messages.MatchesVenueMustBeHomeAwayOr)
 	}
 	in.Status = strings.ToUpper(strings.TrimSpace(in.Status))
 	if in.Status == "" {
 		in.Status = "SCHEDULED"
 	}
 	if !matchStatuses[in.Status] {
-		return time.Time{}, fail(400, "Status must be SCHEDULED, COMPLETED, CANCELLED or POSTPONED.")
+		return time.Time{}, fail(400, messages.MatchesStatusMustBeScheduledCompletedCancelled)
 	}
 	start, err := time.Parse(time.RFC3339, strings.TrimSpace(in.StartsAt))
 	if err != nil {
-		return time.Time{}, fail(400, "Kick-off (starts_at) must be an RFC 3339 date and time with a UTC offset, for example 2026-09-12T15:00:00+07:00.")
+		return time.Time{}, fail(400, messages.MatchesKickOffStartsAtMustBe)
 	}
 	if start.Year() < 2000 || start.After(now.AddDate(3, 0, 0)) {
-		return time.Time{}, fail(400, "Kick-off must be between the year 2000 and three years from now.")
+		return time.Time{}, fail(400, messages.MatchesKickOffMustBeBetweenYear)
 	}
 	in.StartsAt = start.Format(time.RFC3339)
 	for _, score := range []*int{in.ScoreFor, in.ScoreAgainst} {
@@ -234,21 +236,21 @@ func (in *matchFields) clean(now time.Time) (time.Time, error) {
 	switch in.Status {
 	case "COMPLETED":
 		if in.ScoreFor == nil || in.ScoreAgainst == nil {
-			return time.Time{}, fail(400, "A completed match needs both scores (score_for and score_against).")
+			return time.Time{}, fail(400, messages.MatchesCompletedMatchNeedsBothScoresScore)
 		}
 		if start.After(now.Add(kickOffAllowance)) {
-			return time.Time{}, fail(400, "A match cannot be completed before its kick-off time. Check the date or keep it SCHEDULED.")
+			return time.Time{}, fail(400, messages.MatchesMatchCannotBeCompletedBeforeIts)
 		}
 	case "SCHEDULED", "POSTPONED":
 		if in.ScoreFor != nil || in.ScoreAgainst != nil {
-			return time.Time{}, fail(400, "Scores are recorded when the match is COMPLETED. Mark it completed or clear the scores.")
+			return time.Time{}, fail(400, messages.MatchesScoresAreRecordedWhenMatchIs)
 		}
 	}
 	if in.Possession != nil && (*in.Possession < 0 || *in.Possession > 100 || math.IsNaN(*in.Possession)) {
-		return time.Time{}, fail(400, "Possession must be a percentage between 0 and 100.")
+		return time.Time{}, fail(400, messages.MatchesPossessionMustBePercentageBetween0)
 	}
 	if in.XG != nil && (*in.XG < 0 || *in.XG > 20 || math.IsNaN(*in.XG)) {
-		return time.Time{}, fail(400, "Expected goals (xg) must be between 0 and 20.")
+		return time.Time{}, fail(400, messages.MatchesExpectedGoalsXgMustBeBetween)
 	}
 	in.Possession, in.XG = round(in.Possession, 1), round(in.XG, 2)
 	counts := []struct {
@@ -273,14 +275,14 @@ func (in *matchFields) clean(now time.Time) (time.Time, error) {
 		return time.Time{}, err
 	}
 	if ppda := in.PressingMetrics.PPDA; ppda != nil && (*ppda < 0 || *ppda > 100 || math.IsNaN(*ppda)) {
-		return time.Time{}, fail(400, "PPDA must be between 0 and 100.")
+		return time.Time{}, fail(400, messages.MatchesPpdaMustBeBetween0And)
 	}
 	in.PressingMetrics.PPDA = round(in.PressingMetrics.PPDA, 2)
 	in.VideoURL = strings.TrimSpace(in.VideoURL)
 	if in.VideoURL != "" {
 		link, err := url.Parse(in.VideoURL)
 		if err != nil || link.Scheme != "https" || link.Host == "" || link.User != nil || len(in.VideoURL) > 500 {
-			return time.Time{}, fail(400, "Video link must be an https:// address of at most 500 characters.")
+			return time.Time{}, fail(400, messages.MatchesVideoLinkMustBeHttpsAddress)
 		}
 	}
 	return start, nil
@@ -296,7 +298,7 @@ func (in matchFields) pressingJSON() ([]byte, error) {
 func (s *Service) loadMatch(ctx context.Context, tx pgx.Tx, id string, lock bool) (Match, error) {
 	p := auth.Current(ctx)
 	if !auth.ValidID(id) {
-		return Match{}, fail(400, "Invalid match identifier.")
+		return Match{}, fail(400, messages.MatchesInvalidMatchIdentifier)
 	}
 	query := `SELECT ` + matchColumns + ` FROM matches m WHERE m.organization_id=$1 AND m.id=$2`
 	if lock {
@@ -321,7 +323,7 @@ func parseBound(value string, location *time.Location, upper bool) (*time.Time, 
 	}
 	day, err := time.ParseInLocation("2006-01-02", value, location)
 	if err != nil {
-		return nil, fail(400, "from and to must be YYYY-MM-DD dates or RFC 3339 date-times.")
+		return nil, fail(400, messages.MatchesFromAndToMustBeYyyy)
 	}
 	if upper {
 		day = day.AddDate(0, 0, 1)
@@ -333,19 +335,19 @@ func (s *Service) listMatches(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	teamID := query.Get("team_id")
 	if !auth.ValidID(teamID) {
-		respond(w, r, fail(400, "team_id is required and must be a valid team identifier."))
+		httpx.Fail(w, r, fail(400, messages.MatchesTeamIDIsRequiredAndMust))
 		return
 	}
 	status := strings.ToUpper(strings.TrimSpace(query.Get("status")))
 	if status != "" && !matchStatuses[status] {
-		respond(w, r, fail(400, "status must be SCHEDULED, COMPLETED, CANCELLED or POSTPONED."))
+		httpx.Fail(w, r, fail(400, messages.MatchesStatusMustBeScheduledCompletedCancelled2))
 		return
 	}
 	limit := 100
 	if raw := query.Get("limit"); raw != "" {
 		parsed, err := strconv.Atoi(raw)
 		if err != nil || parsed < 1 || parsed > 200 {
-			respond(w, r, fail(400, "limit must be between 1 and 200."))
+			httpx.Fail(w, r, fail(400, messages.MatchesLimitMustBeBetween1And))
 			return
 		}
 		limit = parsed
@@ -369,7 +371,7 @@ func (s *Service) listMatches(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if from != nil && to != nil && !to.After(*from) {
-			return fail(400, "to must be after from.")
+			return fail(400, messages.MatchesToMustBeAfterFrom)
 		}
 		rows, err := tx.Query(r.Context(), `SELECT `+matchColumns+` FROM matches m
 		 WHERE m.organization_id=$1 AND m.team_id=$2 AND ($3::timestamptz IS NULL OR m.starts_at>=$3)
@@ -408,17 +410,17 @@ func (s *Service) createMatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !auth.ValidID(in.TeamID) {
-		respond(w, r, fail(400, "team_id is required and must be a valid team identifier."))
+		httpx.Fail(w, r, fail(400, messages.MatchesTeamIDIsRequiredAndMust))
 		return
 	}
 	start, err := in.clean(s.now())
 	if err != nil {
-		respond(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	pressing, err := in.pressingJSON()
 	if err != nil {
-		respond(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	p := auth.Current(r.Context())
@@ -509,7 +511,7 @@ func decodePatch(body []byte, current Match) (patchInput, error) {
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
 	if err = decoder.Decode(&in); err != nil {
-		return in, fail(400, "Invalid JSON request: "+err.Error())
+		return in, httpx.DecodeError(err)
 	}
 	return in, nil
 }
@@ -522,11 +524,11 @@ func (s *Service) updateMatch(w http.ResponseWriter, r *http.Request) {
 	// Validate the shape and version before opening a transaction.
 	probe, err := decodePatch(body, Match{})
 	if err != nil {
-		respond(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	if probe.Version < 1 {
-		respond(w, r, fail(400, "Include the version you are editing."))
+		httpx.Fail(w, r, fail(400, messages.MatchesIncludeVersionYouAreEditing))
 		return
 	}
 	id := chi.URLParam(r, "match")
@@ -538,7 +540,7 @@ func (s *Service) updateMatch(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if current.Version != probe.Version {
-			return fail(409, "This match changed since you opened it. Reload and reapply your edits.")
+			return fail(409, messages.MatchesThisMatchChangedSinceYouOpened)
 		}
 		in, err := decodePatch(body, current)
 		if err != nil {
@@ -550,7 +552,7 @@ func (s *Service) updateMatch(w http.ResponseWriter, r *http.Request) {
 		}
 		if current.PlayerStatCount > 0 {
 			if in.Status != "COMPLETED" {
-				return fail(409, "This match has a player statistics sheet. Clear the sheet before changing the match from COMPLETED.")
+				return fail(409, messages.MatchesThisMatchHasPlayerStatisticsSheet)
 			}
 			var goals int
 			if err := tx.QueryRow(r.Context(), `SELECT coalesce(sum(goals),0)::int FROM player_match_stats WHERE organization_id=$1 AND match_id=$2`,
@@ -558,7 +560,7 @@ func (s *Service) updateMatch(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			if in.ScoreFor != nil && goals > *in.ScoreFor {
-				return fail(400, "The player sheet records "+strconv.Itoa(goals)+" goals, more than the team's score. Correct the sheet first.")
+				return fail(400, fmt.Sprintf(messages.MatchesPlayerSheetRecordsGoalsMoreThan, strconv.Itoa(goals)))
 			}
 		}
 		pressing, err := in.pressingJSON()
@@ -600,7 +602,7 @@ func (s *Service) deleteMatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.Version < 1 {
-		respond(w, r, fail(400, "Include the version you are deleting."))
+		httpx.Fail(w, r, fail(400, messages.MatchesIncludeVersionYouAreDeleting))
 		return
 	}
 	id := chi.URLParam(r, "match")
@@ -611,10 +613,10 @@ func (s *Service) deleteMatch(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if current.Version != in.Version {
-			return fail(409, "This match changed since you opened it. Reload before deleting.")
+			return fail(409, messages.MatchesThisMatchChangedSinceYouOpened2)
 		}
 		if current.PlayerStatCount+current.EventCount+current.ObservationCount+current.ReviewCount > 0 {
-			return fail(409, "This match has recorded statistics, events, observations or reviews. Set its status to CANCELLED instead.")
+			return fail(409, messages.MatchesThisMatchHasRecordedStatisticsEvents)
 		}
 		if _, err = tx.Exec(r.Context(), `DELETE FROM matches WHERE organization_id=$1 AND id=$2`, p.OrganizationID, id); err != nil {
 			return err

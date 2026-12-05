@@ -7,11 +7,12 @@ import { useForm } from "react-hook-form";
 import { z } from "zod";
 import { X } from "lucide-react";
 import { useId, type ReactNode } from "react";
-import { errorMessage } from "../lib/api";
+import { errorField, errorMessage, errorReference } from "../lib/api";
+import { ErrorReference } from "./error-reference";
 
 export function ErrorNotice({ error }: { error: unknown }) {
   if (!error) return null;
-  return <div className="notice error" role="alert">{errorMessage(error)}</div>;
+  return <div className="notice error" role="alert">{errorMessage(error)}<ErrorReference reference={errorReference(error)} /></div>;
 }
 export function Loading({ label = "Loading workspace data…" }: { label?: string }) {
   return <p className="loading" role="status">{label}</p>;
@@ -47,13 +48,15 @@ export function DataForm({ fields, initial = {}, onSubmit, submitLabel, pending,
     }
   });
   const { register, handleSubmit, formState: { errors, isSubmitting } } = useForm<FormValues>({ defaultValues: Object.fromEntries(fields.map((field) => [field.name, initial[field.name] || ""])), resolver: zodResolver(schema) });
+  const serverField = errorField(error);
+  const problem = (name: string): string | undefined => errors[name]?.message ? String(errors[name]?.message) : serverField?.field === name ? serverField.message : undefined;
   return <form className="form-stack" onSubmit={handleSubmit(onSubmit)}>
     <div className="form-grid">{fields.map((field) => <div className={`field ${field.type === "textarea" ? "span-full" : ""}`} key={field.name}>
       <label htmlFor={`${id}-${field.name}`}>{field.label}{field.required && <span aria-hidden="true"> *</span>}</label>
-      {field.type === "textarea" ? <textarea id={`${id}-${field.name}`} rows={4} {...register(field.name)} aria-invalid={!!errors[field.name]} aria-describedby={`${id}-${field.name}-help`} />
-        : field.type === "select" ? <select id={`${id}-${field.name}`} {...register(field.name)} aria-invalid={!!errors[field.name]} aria-describedby={`${id}-${field.name}-help`}><option value="">Select {field.label.toLowerCase()}</option>{field.options?.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select>
-          : <input id={`${id}-${field.name}`} type={field.type || "text"} min={field.min} max={field.max} {...register(field.name)} aria-invalid={!!errors[field.name]} aria-describedby={`${id}-${field.name}-help`} />}
-      <div id={`${id}-${field.name}-help`}>{errors[field.name]?.message ? <p className="field-error">{String(errors[field.name]?.message)}</p> : field.hint ? <p className="field-hint">{field.hint}</p> : null}</div>
+      {field.type === "textarea" ? <textarea id={`${id}-${field.name}`} rows={4} {...register(field.name)} aria-invalid={!!problem(field.name)} aria-describedby={`${id}-${field.name}-help`} />
+        : field.type === "select" ? <select id={`${id}-${field.name}`} {...register(field.name)} aria-invalid={!!problem(field.name)} aria-describedby={`${id}-${field.name}-help`}><option value="">Select {field.label.toLowerCase()}</option>{field.options?.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select>
+          : <input id={`${id}-${field.name}`} type={field.type || "text"} min={field.min} max={field.max} {...register(field.name)} aria-invalid={!!problem(field.name)} aria-describedby={`${id}-${field.name}-help`} />}
+      <div id={`${id}-${field.name}-help`}>{problem(field.name) ? <p className="field-error">{problem(field.name)}</p> : field.hint ? <p className="field-hint">{field.hint}</p> : null}</div>
     </div>)}</div>
     {children}<ErrorNotice error={error} /><div className="actions"><button className="button" type="submit" disabled={pending || isSubmitting}>{pending || isSubmitting ? "Saving…" : submitLabel}</button></div>
   </form>;

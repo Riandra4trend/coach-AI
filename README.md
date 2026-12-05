@@ -83,16 +83,23 @@ is re-checked in PostgreSQL before its text reaches the model or the coach.
 
 Details: [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md), [TECH_STACK.md](TECH_STACK.md), and the API
 contract in [packages/contracts/openapi.yaml](packages/contracts/openapi.yaml). Regenerate the
-TypeScript client types with `npm run generate:api`.
+TypeScript client types with `make generate-api`.
+
+In production the web runs on Cloudflare Workers at `coach.weaveward.com`, and the API, worker and
+Chroma run on a DigitalOcean host behind a Cloudflare Tunnel at `coach-api.weaveward.com`:
+[docs/operations/deployment.md](docs/operations/deployment.md).
 
 ## Run it with Docker
 
 ```bash
 cp .env.example .env          # then fill in the values below
-docker compose up -d --build  # postgres, chroma, minio, migrate, api, worker, web
-docker compose run --rm seed -email you@example.com   # optional: a complete sample academy
+make up                       # postgres, chroma, minio, migrate, api, worker, web
+make seed EMAIL=you@example.com   # optional: a complete sample academy
 open http://localhost:3000
 ```
+
+`make up` is `docker compose up -d --build` with the build stamped with the root `package.json`
+version; the plain compose commands below work too and stamp `dev`.
 
 `migrate` runs first: it creates the `coach_app` role, applies the SQL migrations and the River job
 tables, then grants the application role access. The API refuses to start as a superuser or as a
@@ -105,14 +112,17 @@ walks through setup, the sample accounts and loading the knowledge libraries ste
 ## Run it without Docker
 
 ```bash
-docker compose up -d postgres chroma minio           # dependencies only
-cd services/api
-export $(grep -v '^#' ../../.env | xargs)            # or export the variables yourself
-go run ./cmd/migrate                                 # schema + job tables
-go run ./cmd/api                                     # http://127.0.0.1:8080
-go run ./cmd/worker                                  # ingestion and calendar export
-cd ../../apps/web && npm install && npm run dev      # http://localhost:3000
+make services                 # postgres, chroma and minio only
+make install                  # Go modules and the web dependencies
+make migrate                  # schema + job tables
+make api                      # http://127.0.0.1:8080
+make worker                   # ingestion and calendar export
+make web                      # http://localhost:3000
 ```
+
+`make migrate`, `make api` and `make worker` read `.env` first. Without `make`, export the
+variables from `.env` yourself and run `go -C services/api run ./cmd/api` (and `./cmd/migrate`,
+`./cmd/worker`), and `npm --prefix apps/web run dev`.
 
 PDF extraction shells out to Poppler's `pdftotext`. Install it locally with
 `brew install poppler` or `apt-get install poppler-utils`; the API image already contains it.
@@ -121,7 +131,7 @@ PDF extraction shells out to Poppler's `pdftotext`. Install it locally with
 
 ```bash
 docker compose run --rm seed -email you@example.com -name "Your Name"
-# or, with Go installed: cd services/api && go run ./cmd/seed -email you@example.com
+# or, with Go installed and .env exported: go -C services/api run ./cmd/seed -email you@example.com
 ```
 
 Creates a complete academy dated around the day it runs: five teams (U8 to U16) with 80 players,
@@ -149,6 +159,12 @@ again. Sign-in details and a guided tour: [docs/GETTING_STARTED.md](docs/GETTING
 | `S3_*` | Uploads are rejected with an explanation |
 | `TOKEN_ENCRYPTION_KEY` | Google Calendar stays unconfigured, because refresh tokens would be unencrypted |
 | `DEV_AUTH=true` (development only) | Enables a clearly labelled local sign-in for testing |
+| `LOG_LEVEL`, `LOG_FORMAT` | `debug` and readable text in development, `info` and JSON lines in production ([docs/operations/logging.md](docs/operations/logging.md)) |
+
+A feature left off by a missing setting is named, with the variables it needs, in the startup log
+rather than in what users see. Production values start from `.env.production.example`, and
+[docs/operations/deployment.md](docs/operations/deployment.md#environment-variables) lists every
+variable.
 
 Google OAuth redirect URIs to register: `PUBLIC_URL/auth/google/callback` and
 `PUBLIC_URL/auth/google-calendar/callback`.
@@ -183,12 +199,11 @@ docker compose run --rm knowledge-import -actor-email you@example.com           
 Or from a Go toolchain on the host:
 
 ```bash
-cd services/api
-export $(grep -v '^#' ../../.env | xargs)
+export $(grep -v '^#' .env | xargs)
 export DATABASE_URL="postgres://coach_app:$APP_DB_PASSWORD@127.0.0.1:55432/coach?sslmode=disable"
-go run ./cmd/knowledge-import -actor-email you@example.com -dry-run   # validate first
-go run ./cmd/knowledge-import -actor-email you@example.com            # upload and queue indexing
-go run ./cmd/knowledge-import -actor-email you@example.com -fetch     # re-download missing originals
+go -C services/api run ./cmd/knowledge-import -actor-email you@example.com -dry-run   # validate first
+go -C services/api run ./cmd/knowledge-import -actor-email you@example.com            # upload and queue indexing
+go -C services/api run ./cmd/knowledge-import -actor-email you@example.com -fetch     # re-download missing originals
 ```
 
 Details, the legitimacy policy and how to add a document: [knowledge/README.md](knowledge/README.md).
@@ -196,9 +211,10 @@ Details, the legitimacy policy and how to add a document: [knowledge/README.md](
 ## Tests
 
 ```bash
-cd services/api && go test ./...                 # domain, validation, policy, chunking
-cd apps/web && npx tsc --noEmit && npm run build  # strict TypeScript and production build
-cd apps/web && npm run test:e2e                   # Playwright against a running stack
+make fmt-check vet test       # gofmt, go vet, then domain, validation, policy and chunking tests
+make typecheck build-web      # strict TypeScript and the production Next.js build
+make e2e                      # Playwright against a running stack
+make ci                       # everything CI runs
 ```
 
 The Playwright suite drives the real API: sign in, create an academy and team, add a player, build a
@@ -208,8 +224,57 @@ web and API.
 Chroma contract tests run only when `CHROMA_URL` points at a live server:
 
 ```bash
-CHROMA_URL=http://127.0.0.1:8000 go test ./internal/rag/ -run Chroma -v
+CHROMA_URL=http://127.0.0.1:8000 go -C services/api test ./internal/rag/ -run Chroma -v
 ```
+
+## Commands
+
+Every command goes through `make`, and `make help` lists every target with a one-line description.
+Nothing changes into a package directory: Go commands run as `go -C services/api ...` and web
+commands as `npm --prefix apps/web ...`, which is also what to type on a machine without `make`.
+
+```bash
+make help                     # every target
+make install                  # Go modules and the web dependencies
+make up | stop | down | logs  # the Docker stack
+make services                 # postgres, chroma and minio only, for host processes
+make migrate | api | worker | web   # host processes, reading .env
+make fmt-check | vet | test | typecheck | lint | build   # quality gates
+make generate-api             # regenerate the web's OpenAPI types
+make hooks                    # install the lefthook pre-push hooks
+make prod-config | prod-migrate | prod-up | prod-logs   # the production host
+```
+
+## Version and health
+
+The root `package.json` version is the single version of the whole repository, and **every change
+bumps it** in the same commit: patch for a fix, chore or docs change, minor for a feature, major for
+a breaking change. `make version` prints it. The Makefile passes it as `APP_VERSION` to both image
+builds, which stamp it into the Go binaries and the web build, and the health endpoints serve it,
+so a deployed build names itself:
+
+| Endpoint | Answers |
+| --- | --- |
+| `GET /healthz` on the API | `{"status":"ok","version":...}`: liveness only, nothing is probed |
+| `GET /ready` on the API | `{"status","version","dependencies"}`, and **503** when PostgreSQL does not answer |
+| `GET /health` on the web | `{"status":"ok","version":...}`: the web's own version, without calling the API |
+
+Both versions differing means the web and the API are deployed out of step.
+
+## Operations
+
+| Document | Answers |
+| --- | --- |
+| [docs/operations/deployment.md](docs/operations/deployment.md) | How the web reaches Cloudflare Workers and the API a DigitalOcean host behind a Cloudflare Tunnel, every environment variable, and the timeouts to plan around |
+| [docs/operations/logging.md](docs/operations/logging.md) | Where logs go, what every line carries, and what is redacted first |
+
+## Contributing
+
+[AGENTS.md](AGENTS.md) holds the rules for people and agents alike. Pull requests fill in
+`.github/PULL_REQUEST_TEMPLATE.md` and reviews follow `.github/PULL_REQUEST_REVIEW_TEMPLATE.md`.
+Branch off `main`, keep the branch short-lived, and squash-merge once CI is green. CI runs `gofmt`,
+`go vet` and `go test` for the API and a typecheck and production build for the web on every pull request;
+`make hooks` installs a pre-push hook that runs `go vet`, `go test` and the web typecheck first.
 
 ## Verified, and not yet verified
 

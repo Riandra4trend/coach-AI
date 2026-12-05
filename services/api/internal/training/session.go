@@ -3,12 +3,14 @@ package training
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/football-coach-ai/api/internal/apperr"
+	"github.com/football-coach-ai/api/internal/messages"
 )
 
 // Columns is the single projection used by every reader so the API shape cannot drift.
@@ -108,7 +110,7 @@ func Update(ctx context.Context, tx pgx.Tx, orgID, id string, version int, raw [
 func SaveSources(ctx context.Context, tx pgx.Tx, orgID, trainingID string, ids []string) error {
 	for _, chunk := range ids {
 		if _, err := uuid.Parse(chunk); err != nil {
-			return fmt.Errorf("plan cites an invalid source reference")
+			return invalid(messages.PlanSourceInvalid, err)
 		}
 		var ok bool
 		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM document_chunks c JOIN knowledge_documents d ON d.id=c.document_id
@@ -117,7 +119,7 @@ func SaveSources(ctx context.Context, tx pgx.Tx, orgID, trainingID string, ids [
 			return err
 		}
 		if !ok {
-			return fmt.Errorf("plan cites a source that is not an active document in this organization")
+			return invalid(messages.PlanSourceInactive, nil)
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO training_source_references(id,organization_id,training_id,chunk_id)
 		 VALUES($1,$2,$3,$4)`, uuid.NewString(), orgID, trainingID, chunk); err != nil {
@@ -145,4 +147,4 @@ func LoadFeedback(ctx context.Context, tx pgx.Tx, orgID, trainingID string) ([]F
 	return items, rows.Err()
 }
 
-var ErrEditable = errors.New("this session can no longer be edited; duplicate it instead")
+var ErrEditable = apperr.New(apperr.KindConflict, messages.TrainingNotEditable)

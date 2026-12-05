@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -74,18 +73,20 @@ func (s *Service) ConsumeState(ctx context.Context, purpose, state string) (Auth
 	return result, nil
 }
 
-func (s *Service) failRedirect(w http.ResponseWriter, r *http.Request, message string) {
-	http.Redirect(w, r, s.cfg.PublicURL+"/?auth_error="+url.QueryEscape(message), http.StatusSeeOther)
+// failRedirect sends the browser back to the sign-in screen with a stable code (never free
+// text, which a crafted link could use to show any message) and logs the cause for operators.
+func (s *Service) failRedirect(w http.ResponseWriter, r *http.Request, code string, cause error) {
+	FailRedirect(w, r, s.cfg.PublicURL+"/", QueryAuthError, "auth.sign_in_failed", code, cause)
 }
 
 func (s *Service) login(w http.ResponseWriter, r *http.Request) {
 	if !s.googleEnabled() {
-		s.failRedirect(w, r, "Google sign-in is not configured on this server. Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET.")
+		s.failRedirect(w, r, RedirectNotConfigured, nil)
 		return
 	}
 	provider, err := s.Provider(r.Context())
 	if err != nil {
-		s.failRedirect(w, r, "Google sign-in is temporarily unavailable. Try again shortly.")
+		s.failRedirect(w, r, RedirectUnavailable, err)
 		return
 	}
 	state, err := randomToken()
@@ -101,55 +102,56 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	s.failRedirect(w, r, "Could not start Google sign-in. Try again shortly.")
+	s.failRedirect(w, r, RedirectServerError, err)
 }
 
 func (s *Service) callback(w http.ResponseWriter, r *http.Request) {
 	if !s.googleEnabled() {
-		s.failRedirect(w, r, "Google sign-in is not configured on this server.")
+		s.failRedirect(w, r, RedirectNotConfigured, nil)
 		return
 	}
 	if failure := r.URL.Query().Get("error"); failure != "" {
-		s.failRedirect(w, r, "Google reported: "+failure)
+		code, cause := ProviderFailure(failure)
+		s.failRedirect(w, r, code, cause)
 		return
 	}
 	code, state := r.URL.Query().Get("code"), r.URL.Query().Get("state")
 	if code == "" || state == "" {
-		s.failRedirect(w, r, "The Google response was incomplete. Start sign-in again.")
+		s.failRedirect(w, r, RedirectIncomplete, nil)
 		return
 	}
 	saved, err := s.ConsumeState(r.Context(), "login", state)
 	if errors.Is(err, pgx.ErrNoRows) {
-		s.failRedirect(w, r, "This sign-in link has expired or was already used. Start again.")
+		s.failRedirect(w, r, RedirectExpired, nil)
 		return
 	}
 	if err != nil {
-		s.failRedirect(w, r, "Could not verify the sign-in request.")
+		s.failRedirect(w, r, RedirectServerError, err)
 		return
 	}
 	provider, err := s.Provider(r.Context())
 	if err != nil {
-		s.failRedirect(w, r, "Google sign-in is temporarily unavailable.")
+		s.failRedirect(w, r, RedirectUnavailable, err)
 		return
 	}
 	config := s.OAuthConfig(provider, "/auth/google/callback", []string{oidc.ScopeOpenID, "email", "profile"})
 	token, err := config.Exchange(r.Context(), code, oauth2.VerifierOption(saved.Verifier))
 	if err != nil {
-		s.failRedirect(w, r, "Google rejected the sign-in exchange. Start again.")
+		s.failRedirect(w, r, RedirectExchangeFailed, err)
 		return
 	}
 	rawID, _ := token.Extra("id_token").(string)
 	if rawID == "" {
-		s.failRedirect(w, r, "Google did not return an identity token.")
+		s.failRedirect(w, r, RedirectIdentityInvalid, errors.New("token response carried no id_token"))
 		return
 	}
 	idToken, err := provider.Verifier(&oidc.Config{ClientID: s.cfg.GoogleClientID}).Verify(r.Context(), rawID)
 	if err != nil {
-		s.failRedirect(w, r, "The Google identity token failed verification.")
+		s.failRedirect(w, r, RedirectIdentityInvalid, err)
 		return
 	}
 	if idToken.Nonce != saved.Nonce {
-		s.failRedirect(w, r, "The Google identity token did not match this sign-in request.")
+		s.failRedirect(w, r, RedirectIdentityInvalid, errors.New("id_token nonce does not match the sign-in request"))
 		return
 	}
 	var claims struct {
@@ -158,7 +160,10 @@ func (s *Service) callback(w http.ResponseWriter, r *http.Request) {
 		Name          string `json:"name"`
 	}
 	if err := idToken.Claims(&claims); err != nil || idToken.Subject == "" {
-		s.failRedirect(w, r, "The Google profile could not be read.")
+		if err == nil {
+			err = errors.New("id_token has no subject")
+		}
+		s.failRedirect(w, r, RedirectIdentityInvalid, err)
 		return
 	}
 	name := claims.Name
@@ -172,11 +177,11 @@ func (s *Service) callback(w http.ResponseWriter, r *http.Request) {
 		 ON CONFLICT(google_subject) DO UPDATE SET email=EXCLUDED.email,name=EXCLUDED.name
 		 RETURNING id::text`, store.NewID(), idToken.Subject, claims.Email, name).Scan(&userID)
 	if err != nil {
-		s.failRedirect(w, r, "Could not store the signed-in profile.")
+		s.failRedirect(w, r, RedirectServerError, err)
 		return
 	}
 	if err := s.createSession(r.Context(), w, r, userID); err != nil {
-		s.failRedirect(w, r, "Could not start a session.")
+		s.failRedirect(w, r, RedirectServerError, err)
 		return
 	}
 	http.Redirect(w, r, s.cfg.PublicURL+"/", http.StatusSeeOther)

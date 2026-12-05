@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useMemo, useState, type ReactNode } from "react";
 import { formatInstant, formatNumber, formatPct, playerName, titleCase, type PlayerRow } from "../../lib/analytics";
+import { NOT_SET } from "../../lib/format";
 
 type Column = {
   key: string; label: string; numeric?: boolean;
@@ -11,7 +12,7 @@ type Column = {
 };
 
 function rate(value: number | null, n: number, noun: string) {
-  return value === null ? <span className="muted">—</span> : <>{formatPct(value)}<div className="muted small">n = {n} {noun}</div></>;
+  return value === null ? <span className="muted">{NOT_SET}</span> : <>{formatPct(value)}<div className="muted small">n = {n} {noun}</div></>;
 }
 
 /** Squad table: sortable by any column with the header buttons; missing values always sort last. */
@@ -34,7 +35,7 @@ export function PlayersTable({ rows, linkQuery, timezone }: { rows: PlayerRow[];
     { key: "goals", label: "Goals", numeric: true, sort: (row) => row.goals, cell: (row) => row.goals },
     { key: "assists", label: "Assists", numeric: true, sort: (row) => row.assists, cell: (row) => row.assists },
     { key: "pass", label: "Pass completion", numeric: true, sort: (row) => row.pass_completion.value, cell: (row) => rate(row.pass_completion.value, row.pass_completion.n, row.pass_completion.n === 1 ? "match" : "matches") },
-    { key: "shots", label: "Shots", numeric: true, sort: (row) => row.shots.value, cell: (row) => row.shots.value === null ? <span className="muted">—</span> : formatNumber(row.shots.value, 0) },
+    { key: "shots", label: "Shots", numeric: true, sort: (row) => row.shots.value, cell: (row) => row.shots.value === null ? <span className="muted">{NOT_SET}</span> : formatNumber(row.shots.value, 0) },
     { key: "duels", label: "Duels won", numeric: true, sort: (row) => row.duels_won_pct.value, cell: (row) => rate(row.duels_won_pct.value, row.duels_won_pct.n, row.duels_won_pct.n === 1 ? "match" : "matches") },
     { key: "attendance", label: "Training attendance", numeric: true, sort: (row) => row.training_attendance.value, cell: (row) => rate(row.training_attendance.value, row.training_attendance.n, row.training_attendance.n === 1 ? "session" : "sessions") },
     {

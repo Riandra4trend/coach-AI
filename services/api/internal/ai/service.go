@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -13,13 +14,15 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/riverqueue/river"
 
+	"github.com/football-coach-ai/api/internal/apperr"
 	"github.com/football-coach-ai/api/internal/auth"
 	"github.com/football-coach-ai/api/internal/config"
 	"github.com/football-coach-ai/api/internal/httpx"
 	"github.com/football-coach-ai/api/internal/knowledge"
+	"github.com/football-coach-ai/api/internal/logx"
+	"github.com/football-coach-ai/api/internal/messages"
 	"github.com/football-coach-ai/api/internal/rag"
 	"github.com/football-coach-ai/api/internal/storage"
 	"github.com/football-coach-ai/api/internal/store"
@@ -46,7 +49,7 @@ func New(ctx context.Context, cfg config.Config, db *store.Store) (*Service, err
 	// of the coaching workspace keeps working, and the UI reports what is unavailable.
 	files, err := storage.New(ctx, cfg)
 	if err != nil {
-		slog.Warn("document storage unavailable; knowledge uploads are disabled", "error", err.Error())
+		slog.Warn("knowledge.storage_unavailable", "detail", "knowledge uploads are disabled", logx.KeyError, err)
 		files = nil
 	}
 	chroma := rag.NewChroma(cfg)
@@ -86,48 +89,16 @@ func (s *Service) Routes(r chi.Router) {
 	r.With(read).Post("/knowledge/search", s.searchKnowledge)
 }
 
-type apiError struct {
-	status  int
-	message string
-}
-
-func (e *apiError) Error() string { return e.message }
+// fail is an error with the status and message the coach should see. Database errors, forbidden
+// teams and the AI sentinels are mapped once, and 5xx logged with their cause, by httpx.Fail.
 func fail(status int, message string) error {
-	return &apiError{status, message}
-}
-
-func errorResponse(err error) (int, string) {
-	var api *apiError
-	var pg *pgconn.PgError
-	switch {
-	case errors.As(err, &api):
-		return api.status, api.message
-	case errors.Is(err, auth.ErrForbidden):
-		return 403, "You do not have access to this team."
-	case errors.Is(err, ErrUnconfigured):
-		return 503, ErrUnconfigured.Error()
-	case errors.Is(err, pgx.ErrNoRows):
-		return 404, "Resource not found."
-	case errors.As(err, &pg):
-		if pg.Code == "23505" {
-			return 409, "That record already exists."
-		}
-	}
-	return 500, "The request could not be completed; please retry."
-}
-
-func respond(w http.ResponseWriter, r *http.Request, err error) {
-	status, message := errorResponse(err)
-	if status >= 500 {
-		slog.ErrorContext(r.Context(), "ai request failed", "path", r.URL.Path, "error", err.Error())
-	}
-	httpx.Error(w, status, message)
+	return apperr.FromStatus(status, message)
 }
 
 func (s *Service) run(w http.ResponseWriter, r *http.Request, fn func(tx pgx.Tx) error) bool {
 	p := auth.Current(r.Context())
 	if err := s.store.WithIdentity(r.Context(), p.OrganizationID, p.UserID, fn); err != nil {
-		respond(w, r, err)
+		httpx.Fail(w, r, err)
 		return false
 	}
 	return true
@@ -215,7 +186,7 @@ const (
 func (s *Service) loadConversation(ctx context.Context, tx pgx.Tx, id string) (Conversation, error) {
 	p := auth.Current(ctx)
 	if !auth.ValidID(id) {
-		return Conversation{}, fail(400, "Invalid conversation identifier.")
+		return Conversation{}, fail(400, messages.AIInvalidConversationIdentifier)
 	}
 	var item Conversation
 	if err := tx.QueryRow(ctx, `SELECT id::text,team_id::text,title,created_at FROM conversations
@@ -267,11 +238,11 @@ func (s *Service) linkCurriculum(w http.ResponseWriter, r *http.Request) {
 	}
 	messageID := chi.URLParam(r, "message")
 	if !auth.ValidID(messageID) {
-		respond(w, r, fail(400, "Invalid message identifier."))
+		httpx.Fail(w, r, fail(400, messages.AIInvalidMessageIdentifier))
 		return
 	}
 	if !auth.ValidID(in.CurriculumID) {
-		respond(w, r, fail(400, "curriculum_id must be a curriculum identifier."))
+		httpx.Fail(w, r, fail(400, messages.AICurriculumIDMustBeCurriculumIdentifier))
 		return
 	}
 	ctx := r.Context()
@@ -288,25 +259,25 @@ func (s *Service) linkCurriculum(w http.ResponseWriter, r *http.Request) {
 		 WHERE organization_id=$1 AND conversation_id=$2 AND id=$3 FOR UPDATE`, p.OrganizationID, conversation.ID, messageID).
 			Scan(&messageID, &role, &suggested, &previous)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return fail(404, "Message not found in this conversation.")
+			return fail(404, messages.AIMessageNotFoundInThisConversation)
 		}
 		if err != nil {
 			return err
 		}
 		if role != "assistant" || !suggested {
-			return fail(409, "Only an assistant answer that suggested a curriculum can be linked to one.")
+			return fail(409, messages.AIOnlyAssistantAnswerThatSuggestedCurriculum)
 		}
 		var teamID string
 		err = tx.QueryRow(ctx, `SELECT id::text,team_id::text FROM curricula WHERE organization_id=$1 AND id=$2`,
 			p.OrganizationID, in.CurriculumID).Scan(&curriculumID, &teamID)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return fail(404, "Curriculum not found.")
+			return fail(404, messages.AICurriculumNotFound)
 		}
 		if err != nil {
 			return err
 		}
 		if teamID != conversation.TeamID {
-			return fail(409, "This curriculum belongs to a different team than the conversation.")
+			return fail(409, messages.AIThisCurriculumBelongsToDifferentTeam)
 		}
 		if _, err = tx.Exec(ctx, `UPDATE messages SET metadata=metadata||jsonb_build_object('curriculum_id',$3::text)
 		 WHERE organization_id=$1 AND id=$2`, p.OrganizationID, messageID, curriculumID); err != nil {
@@ -406,27 +377,35 @@ func safeFilename(name string) string {
 
 func (s *Service) uploadDocument(w http.ResponseWriter, r *http.Request) {
 	if s.files == nil {
-		respond(w, r, fail(503, storage.ErrUnavailable.Error()))
+		httpx.Fail(w, r, storage.ErrUnavailable)
 		return
 	}
+	// The body is bounded before parsing, so an oversized upload is refused with a clear 413
+	// instead of being spooled to disk first.
+	r.Body = http.MaxBytesReader(w, r.Body, storage.MaxUpload+1<<20)
 	if err := r.ParseMultipartForm(4 << 20); err != nil {
-		respond(w, r, fail(400, "Upload a document as multipart form data."))
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			httpx.Fail(w, r, apperr.Wrap(apperr.KindTooLarge, fmt.Sprintf(messages.UploadTooLarge, storage.MaxUpload>>20), err))
+			return
+		}
+		httpx.Fail(w, r, fail(400, messages.AIUploadDocumentAsMultipartFormData))
 		return
 	}
 	file, header, err := r.FormFile("file")
 	if err != nil {
-		respond(w, r, fail(400, "Attach a file in the 'file' field."))
+		httpx.Fail(w, r, fail(400, messages.AIAttachFileInFileField))
 		return
 	}
 	defer file.Close()
 	data, err := io.ReadAll(io.LimitReader(file, storage.MaxUpload+1))
 	if err != nil {
-		respond(w, r, fail(400, "The upload could not be read."))
+		httpx.Fail(w, r, fail(400, messages.AIUploadCouldNotBeRead))
 		return
 	}
 	contentType, err := storage.ValidateUpload(header.Filename, data)
 	if err != nil {
-		respond(w, r, fail(415, err.Error()))
+		httpx.Fail(w, r, fail(415, err.Error()))
 		return
 	}
 	title := strings.TrimSpace(r.FormValue("title"))
@@ -439,7 +418,7 @@ func (s *Service) uploadDocument(w http.ResponseWriter, r *http.Request) {
 	id := store.NewID()
 	objectKey := "organizations/" + p.OrganizationID + "/documents/" + id + "/" + safeFilename(header.Filename)
 	if err := s.files.Put(r.Context(), objectKey, contentType, data); err != nil {
-		respond(w, r, fail(502, "The document could not be stored. Check object storage and try again."))
+		httpx.Fail(w, r, apperr.Wrap(apperr.KindUpstream, messages.DocumentStoreFailed, err))
 		return
 	}
 	var document Document
@@ -467,8 +446,9 @@ func (s *Service) queueIngestion(ctx context.Context, tx pgx.Tx, orgID, document
 		return err
 	}
 	if s.queue == nil {
-		if _, err := tx.Exec(ctx, `UPDATE knowledge_documents SET status='FAILED',
-		 error='The background worker is not running, so this document was not indexed. Start the worker and re-index.' WHERE id=$1`, documentID); err != nil {
+		slog.ErrorContext(ctx, "knowledge.ingest_not_queued", "document", documentID, "reason", "no job queue in this process")
+		if _, err := tx.Exec(ctx, `UPDATE knowledge_documents SET status='FAILED',error=$2 WHERE id=$1`,
+			documentID, messages.WorkerNotRunning); err != nil {
 			return err
 		}
 		return nil
@@ -480,7 +460,7 @@ func (s *Service) queueIngestion(ctx context.Context, tx pgx.Tx, orgID, document
 func (s *Service) getDocument(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "document")
 	if !auth.ValidID(id) {
-		respond(w, r, fail(400, "Invalid document identifier."))
+		httpx.Fail(w, r, fail(400, messages.AIInvalidDocumentIdentifier))
 		return
 	}
 	var document Document
@@ -515,7 +495,7 @@ func (s *Service) getDocument(w http.ResponseWriter, r *http.Request) {
 func (s *Service) reindexDocument(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "document")
 	if !auth.ValidID(id) {
-		respond(w, r, fail(400, "Invalid document identifier."))
+		httpx.Fail(w, r, fail(400, messages.AIInvalidDocumentIdentifier))
 		return
 	}
 	p := auth.Current(r.Context())
@@ -528,7 +508,7 @@ func (s *Service) reindexDocument(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if scope == nil {
-			return fail(403, "Global library documents are maintained by the platform administrator.")
+			return fail(403, messages.AIGlobalLibraryDocumentsAreMaintainedBy)
 		}
 		if _, err := tx.Exec(r.Context(), `UPDATE knowledge_documents SET status='QUEUED',error='',updated_at=now() WHERE id=$1`, id); err != nil {
 			return err
@@ -542,7 +522,7 @@ func (s *Service) reindexDocument(w http.ResponseWriter, r *http.Request) {
 func (s *Service) deleteDocument(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "document")
 	if !auth.ValidID(id) {
-		respond(w, r, fail(400, "Invalid document identifier."))
+		httpx.Fail(w, r, fail(400, messages.AIInvalidDocumentIdentifier))
 		return
 	}
 	p := auth.Current(r.Context())
@@ -554,7 +534,7 @@ func (s *Service) deleteDocument(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if scope == nil {
-			return fail(403, "Global library documents are maintained by the platform administrator.")
+			return fail(403, messages.AIGlobalLibraryDocumentsAreMaintainedBy)
 		}
 		// Access is revoked in PostgreSQL first: retrieval stops immediately even though the
 		// vector and object cleanup below happens afterwards.
@@ -571,11 +551,11 @@ func (s *Service) deleteDocument(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.ingestor.RemoveVectors(r.Context(), p.OrganizationID, id); err != nil {
-		slog.WarnContext(r.Context(), "vector cleanup pending", "document", id, "error", err.Error())
+		slog.WarnContext(r.Context(), "knowledge.vector_cleanup_pending", "document", id, logx.KeyError, err)
 	}
 	if s.files != nil {
 		if err := s.files.Delete(r.Context(), objectKey); err != nil {
-			slog.WarnContext(r.Context(), "stored original cleanup pending", "document", id, "error", err.Error())
+			slog.WarnContext(r.Context(), "knowledge.original_cleanup_pending", "document", id, logx.KeyError, err)
 		}
 	}
 	httpx.JSON(w, 200, map[string]bool{"deleted": true})
@@ -590,13 +570,13 @@ func (s *Service) searchKnowledge(w http.ResponseWriter, r *http.Request) {
 	}
 	in.Query = strings.TrimSpace(in.Query)
 	if in.Query == "" || len(in.Query) > 500 {
-		respond(w, r, fail(400, "Enter a search query of at most 500 characters."))
+		httpx.Fail(w, r, fail(400, messages.AIEnterSearchQueryOfAtMost))
 		return
 	}
 	p := auth.Current(r.Context())
 	items, mode, err := s.retriever.Search(r.Context(), p.OrganizationID, in.Query, 10)
 	if err != nil {
-		respond(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	httpx.JSON(w, 200, map[string]any{"items": items, "mode": mode})

@@ -296,7 +296,9 @@ func hasExtension(file string, extensions []string) bool {
 	return false
 }
 
-// source is what coaches see next to a global document: who published it and where.
+// source is what coaches see next to a global document: who published it and where. A source
+// stored in an earlier format differs from this one, so the next import refreshes it as a
+// metadata-only change, without re-indexing the document.
 func (d Document) source() string {
 	link := d.LandingURL
 	if link == "" {
@@ -305,7 +307,7 @@ func (d Document) source() string {
 	if link == "" {
 		return d.Publisher
 	}
-	return d.Publisher + " — " + link
+	return d.Publisher + " (" + link + ")"
 }
 
 func (d Document) filename() string { return path.Base(d.File) }

@@ -13,7 +13,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 
+	"github.com/football-coach-ai/api/internal/apperr"
 	"github.com/football-coach-ai/api/internal/config"
+	"github.com/football-coach-ai/api/internal/logx"
+	"github.com/football-coach-ai/api/internal/messages"
 	"github.com/football-coach-ai/api/internal/rag"
 	"github.com/football-coach-ai/api/internal/storage"
 	"github.com/football-coach-ai/api/internal/store"
@@ -91,7 +94,7 @@ func (i *Ingestor) setStatus(ctx context.Context, args IngestArgs, status, messa
 		return err
 	})
 	if err != nil {
-		slog.ErrorContext(ctx, "could not record document status", "document", args.DocumentID, "error", err.Error())
+		slog.ErrorContext(ctx, "knowledge.status_not_recorded", "document", args.DocumentID, "status", status, logx.KeyError, err)
 	}
 }
 
@@ -117,15 +120,22 @@ func quotaReset(now time.Time) time.Time {
 	return time.Date(local.Year(), local.Month(), local.Day()+1, 0, 5, 0, 0, pacific)
 }
 
-func limit(message string) string {
-	if len(message) > 500 {
-		return message[:500]
-	}
-	return message
+// documentFailure is what the coach reads on a failed document: a message written for them when
+// the failure has one, otherwise a generic one. The raw cause (storage, vector index or provider
+// errors, which can name internal hosts) is only logged.
+func documentFailure(err error) string {
+	return apperr.MessageOf(err, messages.DocumentIndexFailed)
 }
 
+// Work logs every failure with the document, job and attempt, because River only records it on
+// the job row and the coach only sees the safe message stored on the document.
 func (w *ingestWorker) Work(ctx context.Context, job *river.Job[IngestArgs]) error {
 	args := job.Args
+	ctx = logx.WithIdentity(ctx, args.OrganizationID, "")
+	attrs := []any{"document", args.DocumentID, "version", args.Version}
+	if job.JobRow != nil {
+		attrs = append(attrs, "job_id", job.ID, "attempt", job.Attempt)
+	}
 	err := w.ingestor.process(ctx, args)
 	var pending *vectorsPending
 	switch {
@@ -133,7 +143,8 @@ func (w *ingestWorker) Work(ctx context.Context, job *river.Job[IngestArgs]) err
 		return nil
 	case errors.Is(err, ErrOCRRequired):
 		// Not a transient failure: the coach must supply a searchable file.
-		w.ingestor.setStatus(ctx, args, "OCR_REQUIRED", err.Error())
+		slog.InfoContext(ctx, "knowledge.ocr_required", attrs...)
+		w.ingestor.setStatus(ctx, args, "OCR_REQUIRED", messages.DocumentNeedsOCR)
 		return nil
 	case errors.Is(err, errSuperseded):
 		return nil
@@ -142,18 +153,21 @@ func (w *ingestWorker) Work(ctx context.Context, job *river.Job[IngestArgs]) err
 		// A snooze does not count against River's attempts, so it can wait as long as it takes.
 		reset := quotaReset(time.Now())
 		when := reset.UTC().Format("15:04 MST")
-		status, message := "QUEUED", "Gemini's daily embedding limit is used up; indexing resumes after "+when+". The previous version keeps answering."
+		status, message := "QUEUED", fmt.Sprintf(messages.DocumentQuotaQueued, when)
 		if errors.As(err, &pending) {
-			status, message = StatusKeywordOnly, "Searchable by keyword now. Vectors are added after Gemini's daily embedding limit resets at "+when+"."
+			status, message = StatusKeywordOnly, fmt.Sprintf(messages.DocumentQuotaKeyword, when)
 		}
+		slog.InfoContext(ctx, "knowledge.ingest_snoozed", append(attrs, "until", reset.UTC().Format(time.RFC3339))...)
 		w.ingestor.setStatus(ctx, args, status, message)
 		return river.JobSnooze(time.Until(reset))
 	case errors.As(err, &pending):
 		// The chunks already answer keyword searches; River's retry adds the vectors.
-		w.ingestor.setStatus(ctx, args, StatusKeywordOnly, limit("Searchable by keyword now; adding vectors is retried automatically: "+err.Error()))
+		slog.WarnContext(ctx, "knowledge.vectors_pending", append(attrs, logx.KeyError, err)...)
+		w.ingestor.setStatus(ctx, args, StatusKeywordOnly, messages.DocumentVectorsRetrying)
 		return err
 	default:
-		w.ingestor.setStatus(ctx, args, "FAILED", limit(err.Error()))
+		slog.ErrorContext(ctx, "knowledge.ingest_failed", append(attrs, logx.KeyError, err)...)
+		w.ingestor.setStatus(ctx, args, "FAILED", documentFailure(err))
 		return err
 	}
 }
@@ -162,7 +176,7 @@ var errSuperseded = errors.New("a newer version of this document is being indexe
 
 func (i *Ingestor) process(ctx context.Context, args IngestArgs) error {
 	if i.files == nil {
-		return fmt.Errorf("original document storage is not configured; set S3_ENDPOINT, S3_ACCESS_KEY, S3_SECRET_KEY and S3_BUCKET")
+		return storage.ErrUnavailable
 	}
 	var objectKey, contentType, title, activeStatus string
 	var latest, active int
@@ -191,7 +205,7 @@ func (i *Ingestor) process(ctx context.Context, args IngestArgs) error {
 	early := active == 0 || active == args.Version || activeStatus == StatusKeywordOnly
 	vectorsReady := i.embed != nil && i.embed.Available() && i.chroma.Configured()
 	if !vectorsReady && !early {
-		return fmt.Errorf("document indexing needs Gemini embeddings and Chroma; set GEMINI_API_KEY and CHROMA_URL")
+		return rag.ErrSearchUnconfigured
 	}
 	if active != args.Version {
 		i.setStatus(ctx, args, "PROCESSING", "")
@@ -199,7 +213,7 @@ func (i *Ingestor) process(ctx context.Context, args IngestArgs) error {
 
 	original, err := i.files.Get(ctx, objectKey)
 	if err != nil {
-		return fmt.Errorf("the stored original could not be read: %w", err)
+		return apperr.Wrap(apperr.KindUpstream, messages.DocumentOriginalMissing, err)
 	}
 	paragraphs, err := Extract(ctx, contentType, original)
 	if err != nil {
@@ -214,8 +228,9 @@ func (i *Ingestor) process(ctx context.Context, args IngestArgs) error {
 		return err
 	}
 	if !vectorsReady {
-		i.setStatus(ctx, args, StatusKeywordOnly,
-			"Searchable by keyword only. Vectors need Gemini embeddings and Chroma: set GEMINI_API_KEY and CHROMA_URL, then re-index.")
+		slog.InfoContext(ctx, "knowledge.keyword_only", "document", args.DocumentID,
+			"detail", "embeddings or the vector index are not configured (GEMINI_API_KEY, CHROMA_URL)")
+		i.setStatus(ctx, args, StatusKeywordOnly, messages.DocumentKeywordOnly)
 		return nil
 	}
 	// A failure from here on leaves an early version searchable by keyword.

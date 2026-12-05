@@ -7,10 +7,13 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"github.com/football-coach-ai/api/internal/logx"
 )
 
 type Config struct {
 	Env, Addr, PublicURL, DatabaseURL                                  string
+	LogLevel, LogFormat                                                string
 	GoogleClientID, GoogleClientSecret                                 string
 	GeminiAPIKey, GeminiModel, GeminiEmbeddingModel, GeminiBaseURL     string
 	GeminiLightModel                                                   string
@@ -37,8 +40,20 @@ func Load() (Config, error) {
 		ChromaTenant: value("CHROMA_TENANT", "default_tenant"), ChromaDatabase: value("CHROMA_DATABASE", "default_database"), IndexVersion: value("INDEX_VERSION", "v1"),
 		S3Endpoint: value("S3_ENDPOINT", "minio:9000"), S3AccessKey: os.Getenv("S3_ACCESS_KEY"), S3SecretKey: os.Getenv("S3_SECRET_KEY"), S3Bucket: value("S3_BUCKET", "coach-documents"),
 		TokenEncryptionKey: os.Getenv("TOKEN_ENCRYPTION_KEY"),
+		// Empty means the default for the environment: info and JSON in production, debug elsewhere.
+		LogLevel: os.Getenv(logx.EnvKeyLevel), LogFormat: os.Getenv(logx.EnvKeyFormat),
 	}
 	var err error
+	if c.LogLevel != "" {
+		if _, err = logx.ParseLevel(c.LogLevel); err != nil {
+			return c, err
+		}
+	}
+	if c.LogFormat != "" {
+		if _, err = logx.ParseFormat(c.LogFormat); err != nil {
+			return c, err
+		}
+	}
 	if c.EmbeddingDimensions, err = integer("EMBEDDING_DIMENSIONS", 768); err != nil {
 		return c, err
 	}
@@ -83,6 +98,34 @@ func Load() (Config, error) {
 		return c, fmt.Errorf("set both GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET")
 	}
 	return c, nil
+}
+
+// Gap is an optional feature left switched off by missing settings. The variable names are
+// written to the startup log for the operator; users only see that the feature is unavailable.
+type Gap struct {
+	Feature string
+	Keys    []string
+}
+
+func (c Config) Gaps() []Gap {
+	var gaps []Gap
+	google := c.GoogleClientID != "" && c.GoogleClientSecret != ""
+	if !google {
+		gaps = append(gaps, Gap{"google_sign_in", []string{"GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"}})
+	}
+	if !google || c.TokenEncryptionKey == "" {
+		gaps = append(gaps, Gap{"google_calendar", []string{"GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "TOKEN_ENCRYPTION_KEY"}})
+	}
+	if c.GeminiAPIKey == "" {
+		gaps = append(gaps, Gap{"ai_assistant", []string{"GEMINI_API_KEY"}})
+	}
+	if c.ChromaURL == "" {
+		gaps = append(gaps, Gap{"semantic_search", []string{"CHROMA_URL"}})
+	}
+	if c.S3Endpoint == "" || c.S3Bucket == "" || c.S3AccessKey == "" || c.S3SecretKey == "" {
+		gaps = append(gaps, Gap{"document_storage", []string{"S3_ENDPOINT", "S3_ACCESS_KEY", "S3_SECRET_KEY", "S3_BUCKET"}})
+	}
+	return gaps
 }
 func value(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {

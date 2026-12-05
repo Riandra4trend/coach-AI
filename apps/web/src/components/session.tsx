@@ -1,12 +1,29 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
+import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { APIError, api, orgPath } from "../lib/api";
+import { HTTP_STATUS } from "../lib/http";
 import type { Capabilities, Identity, Items, Organization, Team } from "../lib/types";
 
+export const SESSION_STATUS = {
+  LOADING: "loading",
+  ANONYMOUS: "anonymous",
+  READY: "ready",
+  ERROR: "error",
+} as const;
+
+export type TSessionStatus = (typeof SESSION_STATUS)[keyof typeof SESSION_STATUS];
+
+const STORAGE_KEY = { ORGANIZATION: "coach.organization", TEAM: "coach.team" } as const;
+
+const QUERY_NETWORK_MODE_ALWAYS = "always";
+
+type TIdentified = { id: string };
+
 type SessionValue = {
-  status: "loading" | "anonymous" | "ready";
+  status: TSessionStatus;
+  refreshing: boolean;
   identity: Identity | null;
   capabilities: Capabilities;
   error: unknown;
@@ -29,17 +46,28 @@ function stored(key: string): string {
   return window.localStorage.getItem(key) || "";
 }
 
+const pickId = (items: TIdentified[], chosen: string, remembered: string): string =>
+  (items.find((item) => item.id === chosen) ?? items.find((item) => item.id === remembered) ?? items[0])?.id ?? "";
+
+const sessionStatus = (query: UseQueryResult<Identity, Error>, anonymous: boolean): TSessionStatus => {
+  if (query.isLoading) return SESSION_STATUS.LOADING;
+  if (anonymous) return SESSION_STATUS.ANONYMOUS;
+  if (query.data) return SESSION_STATUS.READY;
+  return query.error ? SESSION_STATUS.ERROR : SESSION_STATUS.LOADING;
+};
+
 export function SessionProvider({ children }: { children: ReactNode }) {
   const cache = useQueryClient();
-  const [organizationId, setOrganizationId] = useState("");
-  const [teamId, setTeamId] = useState("");
+  const [chosenOrganization, setChosenOrganization] = useState("");
+  const [chosenTeam, setChosenTeam] = useState("");
 
   const identityQuery = useQuery<Identity, Error>({
     queryKey: ["/api/v1/me"],
     queryFn: ({ signal }) => api<Identity>("/api/v1/me", { signal }),
     retry: false,
+    networkMode: QUERY_NETWORK_MODE_ALWAYS,
   });
-  const anonymous = identityQuery.error instanceof APIError && identityQuery.error.status === 401;
+  const anonymous = identityQuery.error instanceof APIError && identityQuery.error.status === HTTP_STATUS.UNAUTHORIZED;
   const statusQuery = useQuery<{ capabilities: Capabilities }, Error>({
     queryKey: ["/api/v1/status"],
     queryFn: ({ signal }) => api<{ capabilities: Capabilities }>("/api/v1/status", { signal }),
@@ -48,14 +76,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   });
 
   const organizations = useMemo(() => identityQuery.data?.organizations ?? [], [identityQuery.data]);
-  useEffect(() => {
-    if (!organizations.length) return;
-    const remembered = stored("coach.organization");
-    const next = organizations.find((item) => item.id === organizationId)
-      ?? organizations.find((item) => item.id === remembered)
-      ?? organizations[0];
-    if (next.id !== organizationId) setOrganizationId(next.id);
-  }, [organizations, organizationId]);
+  const organizationId = useMemo(
+    () => pickId(organizations, chosenOrganization, stored(STORAGE_KEY.ORGANIZATION)),
+    [organizations, chosenOrganization],
+  );
 
   const teamsQuery = useQuery<Items<Team>, Error>({
     queryKey: [organizationId ? orgPath(organizationId, "/teams") : "teams"],
@@ -64,32 +88,25 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     retry: false,
   });
   const teams = useMemo(() => teamsQuery.data?.items ?? [], [teamsQuery.data]);
-  useEffect(() => {
-    if (!teams.length) {
-      if (teamId) setTeamId("");
-      return;
-    }
-    const remembered = stored("coach.team");
-    const next = teams.find((item) => item.id === teamId) ?? teams.find((item) => item.id === remembered) ?? teams[0];
-    if (next.id !== teamId) setTeamId(next.id);
-  }, [teams, teamId]);
+  const teamId = useMemo(() => pickId(teams, chosenTeam, stored(STORAGE_KEY.TEAM)), [teams, chosenTeam]);
 
   const selectOrganization = useCallback((id: string) => {
-    window.localStorage.setItem("coach.organization", id);
-    window.localStorage.removeItem("coach.team");
-    setOrganizationId(id);
-    setTeamId("");
+    window.localStorage.setItem(STORAGE_KEY.ORGANIZATION, id);
+    window.localStorage.removeItem(STORAGE_KEY.TEAM);
+    setChosenOrganization(id);
+    setChosenTeam("");
   }, []);
   const selectTeam = useCallback((id: string) => {
-    window.localStorage.setItem("coach.team", id);
-    setTeamId(id);
+    window.localStorage.setItem(STORAGE_KEY.TEAM, id);
+    setChosenTeam(id);
   }, []);
   const refresh = useCallback(() => {
     void cache.invalidateQueries();
   }, [cache]);
 
   const value: SessionValue = {
-    status: identityQuery.isLoading ? "loading" : anonymous ? "anonymous" : identityQuery.data ? "ready" : "loading",
+    status: sessionStatus(identityQuery, anonymous),
+    refreshing: identityQuery.isFetching,
     identity: identityQuery.data ?? null,
     capabilities: identityQuery.data?.capabilities ?? statusQuery.data?.capabilities ?? emptyCapabilities,
     error: anonymous ? null : identityQuery.error,

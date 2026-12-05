@@ -3,7 +3,6 @@ package ai
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -11,7 +10,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"google.golang.org/genai"
 
+	"github.com/football-coach-ai/api/internal/apperr"
 	"github.com/football-coach-ai/api/internal/auth"
+	"github.com/football-coach-ai/api/internal/logx"
+	"github.com/football-coach-ai/api/internal/messages"
 	"github.com/football-coach-ai/api/internal/rag"
 	"github.com/football-coach-ai/api/internal/store"
 )
@@ -309,7 +311,7 @@ func (s *Service) toolset() []tool {
 			run: func(ctx context.Context, tc *toolContext, args map[string]any) (any, error) {
 				query, _ := args["query"].(string)
 				if strings.TrimSpace(query) == "" {
-					return nil, fmt.Errorf("provide a search query")
+					return nil, apperr.New(apperr.KindValidation, "provide a search query")
 				}
 				citations, mode, err := tc.service.retriever.Search(ctx, tc.principal.OrganizationID, query, 6)
 				if err != nil {
@@ -372,9 +374,10 @@ func (s *Service) execute(ctx context.Context, tc *toolContext, name string, arg
 	result, err := chosen.run(ctx, tc, args)
 	status, payload := "OK", map[string]any{}
 	if err != nil {
-		slog.WarnContext(ctx, "assistant tool failed", "tool", name, "error", err.Error())
+		// The model may repeat what it is told, so it hears a safe sentence; the cause is logged.
+		slog.WarnContext(ctx, "ai.tool_failed", "tool", name, logx.KeyError, err)
 		status = "FAILED"
-		payload = map[string]any{"error": err.Error()}
+		payload = map[string]any{"error": apperr.MessageOf(err, messages.ToolFailed)}
 		result = payload
 	} else if typed, ok := result.(map[string]any); ok {
 		payload = typed
@@ -397,12 +400,15 @@ func (s *Service) recordToolCall(ctx context.Context, tc *toolContext, chosen *t
 	if err != nil {
 		return
 	}
-	_ = s.store.WithIdentity(ctx, tc.principal.OrganizationID, tc.principal.UserID, func(tx pgx.Tx) error {
+	err = s.store.WithIdentity(ctx, tc.principal.OrganizationID, tc.principal.UserID, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `INSERT INTO tool_calls(id,organization_id,conversation_id,actor_id,name,category,arguments,result,status)
 		 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, store.NewID(), tc.principal.OrganizationID, tc.conversationID,
 			tc.principal.UserID, chosen.name, chosen.category, rawArgs, rawResult, status)
 		return err
 	})
+	if err != nil {
+		slog.WarnContext(ctx, "ai.tool_call_not_recorded", "tool", chosen.name, logx.KeyError, err)
+	}
 }
 
 func keysOf(value map[string]any) []string {

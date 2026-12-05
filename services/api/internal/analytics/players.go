@@ -12,6 +12,7 @@ import (
 
 	"github.com/football-coach-ai/api/internal/auth"
 	"github.com/football-coach-ai/api/internal/httpx"
+	"github.com/football-coach-ai/api/internal/messages"
 )
 
 // PlayerAnalytics is one row of the squad table: match totals from the team's completed matches
@@ -27,7 +28,7 @@ func (s *Service) playerList(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	teamID := query.Get("team_id")
 	if err := teamParam(teamID); err != nil {
-		respond(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	p := auth.Current(r.Context())
@@ -238,7 +239,7 @@ type PlayerDetail struct {
 func (s *Service) playerDetail(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "player")
 	if !auth.ValidID(id) {
-		respond(w, r, fail(400, "Invalid player identifier."))
+		httpx.Fail(w, r, fail(400, messages.AnalyticsInvalidPlayerIdentifier))
 		return
 	}
 	query := r.URL.Query()

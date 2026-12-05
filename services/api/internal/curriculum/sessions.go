@@ -12,12 +12,14 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"google.golang.org/genai"
 
 	"github.com/football-coach-ai/api/internal/ai"
+	"github.com/football-coach-ai/api/internal/apperr"
 	"github.com/football-coach-ai/api/internal/auth"
 	"github.com/football-coach-ai/api/internal/httpx"
+	"github.com/football-coach-ai/api/internal/logx"
+	"github.com/football-coach-ai/api/internal/messages"
 	"github.com/football-coach-ai/api/internal/rag"
 	"github.com/football-coach-ai/api/internal/store"
 	"github.com/football-coach-ai/api/internal/training"
@@ -25,7 +27,7 @@ import (
 
 func loadBlock(ctx context.Context, tx pgx.Tx, c Curriculum, id string) (Block, error) {
 	if !auth.ValidID(id) {
-		return Block{}, fail(400, "Invalid block identifier.")
+		return Block{}, fail(400, messages.CurriculumInvalidBlockIdentifier)
 	}
 	var b Block
 	var outlines, indicators []byte
@@ -35,7 +37,7 @@ func loadBlock(ctx context.Context, tx pgx.Tx, c Curriculum, id string) (Block, 
 		Scan(&b.ID, &b.Sequence, &b.Title, &b.StartDate, &b.EndDate, &b.TechnicalFocus, &b.TacticalFocus, &b.PhysicalFocus,
 			&b.PsychologicalFocus, &b.SocialFocus, &outlines, &b.Assessment, &indicators)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Block{}, fail(404, "That block is not part of this curriculum.")
+		return Block{}, fail(404, messages.CurriculumThatBlockIsNotPartOf)
 	}
 	if err != nil {
 		return Block{}, err
@@ -54,7 +56,7 @@ func (s *Service) linkSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !auth.ValidID(in.TrainingID) {
-		respond(w, r, fail(400, "training_id must be a training session identifier."))
+		httpx.Fail(w, r, fail(400, messages.CurriculumTrainingIDMustBeTrainingSession))
 		return
 	}
 	p := auth.Current(r.Context())
@@ -73,21 +75,21 @@ func (s *Service) linkSession(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if in.OutlineIndex != nil && (*in.OutlineIndex < 0 || *in.OutlineIndex >= len(block.SessionOutlines)) {
-			return fail(400, fmt.Sprintf("outline_index must be between 0 and %d for this block.", len(block.SessionOutlines)-1))
+			return fail(400, fmt.Sprintf(messages.CurriculumOutlineIndexMustBeBetween0, len(block.SessionOutlines)-1))
 		}
 		var team, status, title string
 		if err := tx.QueryRow(ctx, `SELECT team_id::text,status,title FROM training_sessions WHERE organization_id=$1 AND id=$2 FOR UPDATE`,
 			p.OrganizationID, in.TrainingID).Scan(&team, &status, &title); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
-				return fail(404, "Training session not found.")
+				return fail(404, messages.CurriculumTrainingSessionNotFound)
 			}
 			return err
 		}
 		if team != c.TeamID {
-			return fail(400, "That session belongs to a different team.")
+			return fail(400, messages.CurriculumThatSessionBelongsToDifferentTeam)
 		}
 		if status == "CANCELLED" || status == "ARCHIVED" {
-			return fail(409, "Cancelled or archived sessions cannot be added to a curriculum. Duplicate the session first.")
+			return fail(409, messages.CurriculumCancelledOrArchivedSessionsCannotBe)
 		}
 		if err := ensureUnlinked(ctx, tx, p.OrganizationID, in.TrainingID); err != nil {
 			return err
@@ -140,13 +142,13 @@ func ensureUnlinked(ctx context.Context, tx pgx.Tx, orgID, trainingID string) er
 	}
 	finished := curriculumStatus == statusCompleted || curriculumStatus == statusArchived
 	if !finished {
-		return fail(409, fmt.Sprintf("This session is already part of %q (block %q). Unlink it there first.", curriculumTitle, blockTitle))
+		return fail(409, fmt.Sprintf(messages.CurriculumThisSessionIsAlreadyPartOf, curriculumTitle, blockTitle))
 	}
 	switch sessionStatus {
 	case "COMPLETED":
-		return fail(409, fmt.Sprintf("This session was delivered as part of %q (block %q) and stays in its history.", curriculumTitle, blockTitle))
+		return fail(409, fmt.Sprintf(messages.CurriculumThisSessionWasDeliveredAsPart, curriculumTitle, blockTitle))
 	case "SCHEDULED":
-		return fail(409, fmt.Sprintf("This session is on the calendar as part of %q (block %q), which is kept as history. Cancel its calendar event to move it to this curriculum.", curriculumTitle, blockTitle))
+		return fail(409, fmt.Sprintf(messages.CurriculumThisSessionIsOnCalendarAs, curriculumTitle, blockTitle))
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM curriculum_session_templates WHERE organization_id=$1 AND block_id=$2 AND training_id=$3`,
 		orgID, blockID, trainingID); err != nil {
@@ -172,7 +174,7 @@ func insertLink(ctx context.Context, tx pgx.Tx, c Curriculum, blockID, trainingI
 func (s *Service) unlinkSession(w http.ResponseWriter, r *http.Request) {
 	trainingID := chi.URLParam(r, "training")
 	if !auth.ValidID(trainingID) {
-		respond(w, r, fail(400, "Invalid training session identifier."))
+		httpx.Fail(w, r, fail(400, messages.CurriculumInvalidTrainingSessionIdentifier))
 		return
 	}
 	var blockID string
@@ -195,13 +197,13 @@ func (s *Service) unlinkSession(w http.ResponseWriter, r *http.Request) {
 		 JOIN training_sessions t ON t.organization_id=l.organization_id AND t.id=l.training_id
 		 WHERE l.organization_id=$1 AND l.block_id=$2 AND l.training_id=$3`, c.OrganizationID, block.ID, trainingID).Scan(&status)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return fail(404, "That session is not linked to this block.")
+			return fail(404, messages.CurriculumThatSessionIsNotLinkedTo)
 		}
 		if err != nil {
 			return err
 		}
 		if status == "COMPLETED" {
-			return fail(409, "Completed sessions stay linked as the curriculum's history.")
+			return fail(409, messages.CurriculumCompletedSessionsStayLinkedAsCurriculum)
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM curriculum_session_templates WHERE organization_id=$1 AND block_id=$2 AND training_id=$3`,
 			c.OrganizationID, block.ID, trainingID); err != nil {
@@ -234,7 +236,7 @@ func (s *Service) approveSessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(in.Sessions) == 0 || len(in.Sessions) > maxSlots {
-		respond(w, r, fail(400, fmt.Sprintf("List between 1 and %d sessions to approve.", maxSlots)))
+		httpx.Fail(w, r, fail(400, fmt.Sprintf(messages.CurriculumListBetween1AndSessionsTo, maxSlots)))
 		return
 	}
 	ids := make([]string, 0, len(in.Sessions))
@@ -243,13 +245,13 @@ func (s *Service) approveSessions(w http.ResponseWriter, r *http.Request) {
 		label := fmt.Sprintf("Session %d", index+1)
 		switch {
 		case !auth.ValidID(item.ID):
-			respond(w, r, fail(400, label+" needs a training session id."))
+			httpx.Fail(w, r, fail(400, fmt.Sprintf(messages.CurriculumNeedsTrainingSessionID, label)))
 			return
 		case item.Version < 1:
-			respond(w, r, fail(400, label+" needs the version you reviewed."))
+			httpx.Fail(w, r, fail(400, fmt.Sprintf(messages.CurriculumNeedsVersionYouReviewed, label)))
 			return
 		case seen[item.ID]:
-			respond(w, r, fail(400, label+" repeats a session that is already in this request."))
+			httpx.Fail(w, r, fail(400, fmt.Sprintf(messages.CurriculumRepeatsSessionThatIsAlreadyIn, label)))
 			return
 		}
 		seen[item.ID] = true
@@ -276,16 +278,16 @@ func (s *Service) approveSessions(w http.ResponseWriter, r *http.Request) {
 			 WHERE l.organization_id=$1 AND b.curriculum_id=$2 AND l.training_id=$3 FOR UPDATE OF t`,
 				c.OrganizationID, c.ID, item.ID).Scan(&title, &status, &version)
 			if errors.Is(err, pgx.ErrNoRows) {
-				return fail(400, fmt.Sprintf("Session %d is not part of this curriculum.", index+1))
+				return fail(400, fmt.Sprintf(messages.CurriculumSessionIsNotPartOfThis, index+1))
 			}
 			if err != nil {
 				return err
 			}
 			if status != "DRAFT" {
-				return fail(409, fmt.Sprintf("%q is %s; only draft sessions can be approved. Reload the curriculum.", title, strings.ToLower(status)))
+				return fail(409, fmt.Sprintf(messages.CurriculumIsOnlyDraftSessionsCanBe, title, strings.ToLower(status)))
 			}
 			if version != item.Version {
-				return fail(409, fmt.Sprintf("%q changed since you reviewed it. Reload before approving.", title))
+				return fail(409, fmt.Sprintf(messages.CurriculumChangedSinceYouReviewedItReload, title))
 			}
 		}
 		rows, err := tx.Query(ctx, `UPDATE training_sessions SET status='APPROVED',version=version+1,updated_at=now()
@@ -544,16 +546,16 @@ func (s *Service) draftSession(w http.ResponseWriter, r *http.Request) {
 	}
 	notes, err := text(in.Notes, 1000, "Notes", false)
 	if err != nil {
-		respond(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	index, err := strconv.Atoi(chi.URLParam(r, "outline"))
 	if err != nil || index < 0 {
-		respond(w, r, fail(400, "The outline must be its position in the block, starting at 0."))
+		httpx.Fail(w, r, fail(400, messages.CurriculumOutlineMustBeItsPositionIn))
 		return
 	}
 	if !s.assistant.Available() {
-		respond(w, r, ai.ErrUnconfigured)
+		httpx.Fail(w, r, ai.ErrUnconfigured)
 		return
 	}
 	ctx := r.Context()
@@ -571,7 +573,7 @@ func (s *Service) draftSession(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if index >= len(dc.block.SessionOutlines) {
-			return fail(404, "That outline is not part of this block.")
+			return fail(404, messages.CurriculumThatOutlineIsNotPartOf)
 		}
 		dc.outline = dc.block.SessionOutlines[index]
 		if err := ensureOutlineFree(ctx, tx, dc.block.ID, index); err != nil {
@@ -596,7 +598,7 @@ func (s *Service) draftSession(w http.ResponseWriter, r *http.Request) {
 	}, 6, 4)
 	var notices []string
 	if err != nil {
-		slog.WarnContext(ctx, "session knowledge retrieval failed", "error", err.Error())
+		slog.WarnContext(ctx, "curriculum.session_retrieval_failed", logx.KeyError, err)
 		sources = nil
 		notices = append(notices, "The coaching knowledge library could not be searched, so this session is not grounded in your documents.")
 	}
@@ -607,7 +609,7 @@ func (s *Service) draftSession(w http.ResponseWriter, r *http.Request) {
 	prompt := buildSessionPrompt(dc, index, targets, notes, sources)
 	raw, plan, err := s.draftPlan(ctx, p, prompt, targets, offered)
 	if err != nil {
-		respond(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 
@@ -626,7 +628,7 @@ func (s *Service) draftSession(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if index >= len(block.SessionOutlines) || block.SessionOutlines[index].Title != dc.outline.Title {
-			return fail(409, "This block changed while the session was being drafted. Reload and try again.")
+			return fail(409, messages.CurriculumThisBlockChangedWhileSessionWas)
 		}
 		if err := ensureOutlineFree(ctx, tx, block.ID, index); err != nil {
 			return err
@@ -683,7 +685,7 @@ func (s *Service) draftPlan(ctx context.Context, p auth.Principal, prompt string
 		}
 		var raw json.RawMessage
 		if err := s.assistant.Generate(ctx, p, sessionSystem, attemptPrompt, schema, &raw); err != nil {
-			lastErr = modelFailure(err)
+			lastErr = err
 			if terminal(lastErr) {
 				return nil, training.Plan{}, lastErr
 			}
@@ -700,10 +702,8 @@ func (s *Service) draftPlan(ctx context.Context, p auth.Principal, prompt string
 			if !errors.As(err, &rejection) {
 				return nil, training.Plan{}, err
 			}
-			lastErr = &modelError{
-				message: "The assistant's session did not pass validation (" + rejection.Error() + "). Nothing was saved. Try again.",
-				cause:   rejection.error,
-			}
+			reason := strings.TrimSuffix(apperr.MessageOf(rejection.error, rejection.Error()), ".")
+			lastErr = modelError(fmt.Sprintf(messages.SessionDraftFailed, reason), rejection.error)
 			continue
 		}
 		return cleaned, plan, nil
@@ -711,14 +711,14 @@ func (s *Service) draftPlan(ctx context.Context, p auth.Principal, prompt string
 	return nil, training.Plan{}, lastErr
 }
 
-// insertFailure keeps database faults as they are; anything else from training.Insert is a plan
-// that stopped being valid between drafting and saving, such as a cited document deleted meanwhile.
+// insertFailure turns a plan that stopped being valid between drafting and saving, such as one
+// citing a document deleted meanwhile, into a 409 the coach can retry. Database faults, forbidden
+// teams and deadlines keep their own type, so they are mapped (and logged) as what they are.
 func insertFailure(err error) error {
-	var pg *pgconn.PgError
-	if errors.As(err, &pg) || errors.Is(err, pgx.ErrNoRows) || errors.Is(err, auth.ErrForbidden) {
+	if apperr.KindOf(err) != apperr.KindValidation {
 		return err
 	}
-	return fail(409, "The drafted session could not be saved ("+err.Error()+"). Nothing was stored; try again.")
+	return fail(409, fmt.Sprintf(messages.DraftNotSaved, apperr.MessageOf(err, "")))
 }
 
 // planRejection is a plan the model can fix on a retry, as opposed to an infrastructure error.
@@ -729,7 +729,7 @@ type planRejection struct{ error }
 func (s *Service) authorizePlan(ctx context.Context, orgID string, raw json.RawMessage, offered map[string]bool) ([]byte, training.Plan, error) {
 	var document map[string]any
 	if err := json.Unmarshal(raw, &document); err != nil {
-		return nil, training.Plan{}, planRejection{fmt.Errorf("the plan was not valid JSON: %w", err)}
+		return nil, training.Plan{}, planRejection{apperr.Wrap(apperr.KindValidation, messages.PlanNotJSON, err)}
 	}
 	claimed, _ := document["source_ids"].([]any)
 	candidates := make([]string, 0, len(claimed))
@@ -771,7 +771,7 @@ func ensureOutlineFree(ctx context.Context, tx pgx.Tx, blockID string, index int
 	if err != nil {
 		return err
 	}
-	return fail(409, fmt.Sprintf("This outline already has a session: %q. Open it on the Training page, or unlink it to draft another.", title))
+	return fail(409, fmt.Sprintf(messages.CurriculumThisOutlineAlreadyHasSessionOpen, title))
 }
 
 func loadInventory(ctx context.Context, tx pgx.Tx, orgID string) ([]inventoryItem, error) {

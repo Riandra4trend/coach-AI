@@ -1,4 +1,4 @@
-# Football Coach AI — technology stack
+# Football Coach AI: technology stack
 
 Architecture proposal, updated 22 September 2026. This document specifies the intended implementation; it does not claim that the application is already built.
 

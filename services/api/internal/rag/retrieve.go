@@ -5,12 +5,23 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/football-coach-ai/api/internal/config"
 	"github.com/football-coach-ai/api/internal/db"
+	"github.com/football-coach-ai/api/internal/logx"
 	"github.com/football-coach-ai/api/internal/store"
+)
+
+// fallbackLog keeps an embedding or vector-index outage to one warning a minute per kind of
+// failure; every search during the outage would otherwise warn, twice for the two scopes.
+var fallbackLog = logx.NewThrottle(time.Minute)
+
+const (
+	eventSemanticUnavailable = "rag.semantic_unavailable"
+	eventVectorSearchFailed  = "rag.vector_search_failed"
 )
 
 // Citation is what a coach can click: an authorized excerpt with its document location.
@@ -76,13 +87,15 @@ func (r *Retriever) Search(ctx context.Context, orgID, query string, limit int) 
 	if r.embed != nil && r.embed.Available() && r.chroma.Configured() {
 		vector, err := r.embed.EmbedQuery(ctx, query)
 		if err != nil {
-			slog.WarnContext(ctx, "semantic retrieval unavailable, using keyword search", "error", err.Error())
+			slog.Log(ctx, fallbackLog.Level(eventSemanticUnavailable, slog.LevelWarn), eventSemanticUnavailable,
+				"detail", "using keyword search", logx.KeyError, err)
 		} else {
 			semantic := 0
 			for _, scope := range []string{orgID, ""} {
 				ids, err := r.chroma.Query(ctx, scope, vector)
 				if err != nil {
-					slog.WarnContext(ctx, "vector search failed, using keyword search", "error", err.Error())
+					slog.Log(ctx, fallbackLog.Level(eventVectorSearchFailed, slog.LevelWarn), eventVectorSearchFailed,
+						"detail", "using keyword search", logx.KeyError, err)
 					continue
 				}
 				addRanking(ids, 1.2)

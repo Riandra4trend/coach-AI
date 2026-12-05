@@ -4,9 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
+
+	"github.com/football-coach-ai/api/internal/apperr"
+	"github.com/football-coach-ai/api/internal/messages"
 )
 
 const Schema = `{"type":"object","additionalProperties":false,"required":["title","primary_objective","duration_minutes","training_load","player_count","why_this_session","activities","equipment","success_metrics","source_ids"],"properties":{"title":{"type":"string","minLength":1,"maxLength":200},"primary_objective":{"type":"string","minLength":1,"maxLength":2000},"duration_minutes":{"type":"integer","minimum":10,"maximum":240},"training_load":{"enum":["LOW","MEDIUM","HIGH","RECOVERY"]},"player_count":{"type":"integer","minimum":1,"maximum":60},"why_this_session":{"type":"string","minLength":1,"maxLength":4000},"activities":{"type":"array","minItems":1,"maxItems":30,"items":{"type":"object","additionalProperties":false,"required":["title","duration_minutes","objective","setup","rules","coaching_points","progressions","regressions","equipment"],"properties":{"title":{"type":"string","minLength":1,"maxLength":200},"duration_minutes":{"type":"integer","minimum":1,"maximum":120},"objective":{"type":"string","minLength":1,"maxLength":2000},"setup":{"type":"string","minLength":1,"maxLength":4000},"rules":{"$ref":"#/$defs/strings"},"coaching_points":{"$ref":"#/$defs/strings"},"progressions":{"$ref":"#/$defs/strings"},"regressions":{"$ref":"#/$defs/strings"},"equipment":{"$ref":"#/$defs/equipment"}}}},"equipment":{"$ref":"#/$defs/equipment"},"success_metrics":{"$ref":"#/$defs/strings"},"source_ids":{"type":"array","maxItems":12,"uniqueItems":true,"items":{"type":"string","format":"uuid"}}},"$defs":{"strings":{"type":"array","maxItems":30,"items":{"type":"string","minLength":1,"maxLength":2000}},"equipment":{"type":"array","maxItems":40,"items":{"type":"object","additionalProperties":false,"required":["name","quantity"],"properties":{"name":{"type":"string","minLength":1,"maxLength":100},"quantity":{"type":"integer","minimum":1,"maximum":500}}}}}}`
@@ -41,49 +45,55 @@ type Plan struct {
 	SourceIDs        []string    `json:"source_ids"`
 }
 
+// invalid is a plan the coach (or the model, on a retry) can fix: a 422 whose message is safe to
+// show, unlike a database or deadline error, which stays a server error.
+func invalid(message string, cause error) error {
+	return apperr.Wrap(apperr.KindValidation, message, cause).WithStatus(http.StatusUnprocessableEntity)
+}
+
 func ValidatePlan(raw []byte) error {
 	if len(raw) > 128*1024 {
-		return fmt.Errorf("training plan exceeds 128 KiB")
+		return invalid(messages.PlanTooLarge, nil)
 	}
 	var value any
 	if err := json.Unmarshal(raw, &value); err != nil {
-		return fmt.Errorf("invalid training JSON: %w", err)
+		return invalid(messages.PlanNotJSON, err)
 	}
 	if err := planSchema.Validate(value); err != nil {
-		return fmt.Errorf("training schema: %s", describe(err))
+		return invalid(fmt.Sprintf(messages.PlanSchema, describe(err)), nil)
 	}
 	var p Plan
 	if err := json.Unmarshal(raw, &p); err != nil {
-		return err
+		return invalid(messages.PlanUnreadable, err)
 	}
 	if strings.TrimSpace(p.Title) == "" || strings.TrimSpace(p.PrimaryObjective) == "" || strings.TrimSpace(p.WhyThisSession) == "" {
-		return fmt.Errorf("training title, objective and explanation must not be blank")
+		return invalid(messages.PlanBlankText, nil)
 	}
 	total := 0
 	inventory := map[string]int{}
 	for _, e := range p.Equipment {
 		key := strings.ToLower(strings.TrimSpace(e.Name))
 		if key == "" || inventory[key] > 0 {
-			return fmt.Errorf("equipment names must be nonblank and unique")
+			return invalid(messages.PlanEquipmentNames, nil)
 		}
 		inventory[key] = e.Quantity
 	}
 	for _, a := range p.Activities {
 		if strings.TrimSpace(a.Title) == "" || strings.TrimSpace(a.Objective) == "" || strings.TrimSpace(a.Setup) == "" {
-			return fmt.Errorf("activity title, objective and setup must not be blank")
+			return invalid(messages.PlanActivityBlank, nil)
 		}
 		total += a.DurationMinutes
 		used := map[string]bool{}
 		for _, e := range a.Equipment {
 			key := strings.ToLower(strings.TrimSpace(e.Name))
 			if key == "" || used[key] || inventory[key] < e.Quantity {
-				return fmt.Errorf("activity equipment must be unique and covered by session equipment")
+				return invalid(messages.PlanActivityEquipment, nil)
 			}
 			used[key] = true
 		}
 	}
 	if total != p.DurationMinutes {
-		return fmt.Errorf("activity durations total %d minutes, expected %d", total, p.DurationMinutes)
+		return invalid(fmt.Sprintf(messages.PlanDuration, total, p.DurationMinutes), nil)
 	}
 	return nil
 }
@@ -96,7 +106,7 @@ func Parse(raw []byte) (Plan, error) {
 	}
 	var p Plan
 	if err := json.Unmarshal(raw, &p); err != nil {
-		return Plan{}, err
+		return Plan{}, invalid(messages.PlanUnreadable, err)
 	}
 	return p, nil
 }

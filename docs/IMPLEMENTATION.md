@@ -4,7 +4,7 @@
 
 The repository starts with the product brief and technology proposal only. The first release follows brief section 63: Google login, academy creation, teams and players, authorized document upload, extraction, Gemini embeddings, Chroma indexing, contextual Gemini conversation, validated training draft, explicit coach approval, internal scheduling, and outbound Google Calendar synchronization. Full-domain tables preserved the path to the football intelligence and curriculum work that the second release delivers: curriculum, matches and analytics modules, and a curated global coaching library.
 
-Next.js is presentation only. A same-origin proxy forwards `/api/v1/*` and `/auth/*` to the Go API. Go owns authentication, authorization, validation, PostgreSQL access, Gemini, retrieval and integration tokens. API and River workers share packages. PostgreSQL is canonical; Chroma stores explicitly generated vectors and identifiers only. Objects live in S3-compatible storage. Missing credentials produce actionable service errors, never mock responses.
+Next.js is presentation only. A same-origin proxy forwards `/api/v1/*` and `/auth/*` to the Go API. Go owns authentication, authorization, validation, PostgreSQL access, Gemini, retrieval and integration tokens. API and River workers share packages. PostgreSQL is canonical; Chroma stores explicitly generated vectors and identifiers only. Objects live in S3-compatible storage. Missing credentials switch the feature off with a clear message to the user, never a mock response, and the startup log (`config.feature_disabled`) names the variables that would turn it on.
 
 ## Module map
 
@@ -12,7 +12,12 @@ Next.js is presentation only. A same-origin proxy forwards `/api/v1/*` and `/aut
 | --- | --- |
 | `internal/config` | One validated settings struct; production refuses insecure combinations |
 | `internal/store` | pgx pool plus the tenant transaction helpers that set `app.organization_id` and `app.user_id` for row-level security |
-| `internal/httpx` | Bounded JSON decode, uniform `{error}` responses, per-client rate limiting |
+| `internal/httpx` | Bounded JSON decode with messages that name the field at fault, `Fail` (the one mapper from an error to a status and the `{error, code, request_id, field}` envelope), request ids, the access log, panic recovery, per-client rate limiting |
+| `internal/apperr` | The one error type: a kind, a stable code, a user-facing message and the cause, plus the classification of PostgreSQL, context and not-found errors |
+| `internal/messages` | Every sentence the API sends to a user |
+| `internal/logx` | The shared slog handler: JSON or text, `LOG_LEVEL`, the service, env and version on every line, request, organization and user ids from the context, redaction and throttling |
+| `internal/version` | The build version, stamped with `-ldflags` from the root `package.json` |
+| `internal/health` | Liveness (`/healthz`) and readiness (`/ready`), both reporting the version |
 | `internal/auth` | Google OIDC, hashed opaque sessions, CSRF and same-origin checks, role and team authorization |
 | `internal/core` | Organizations, academies, teams, players, memberships, training lifecycle, feedback, resources, dashboard |
 | `internal/training` | The plan schema, football validation rules and shared persistence for coach and AI drafts |
@@ -20,7 +25,7 @@ Next.js is presentation only. A same-origin proxy forwards `/api/v1/*` and `/aut
 | `internal/storage` | S3-compatible originals with type and signature validation |
 | `internal/rag` | Chroma adapter, hybrid retrieval, and the PostgreSQL reauthorization every citation passes |
 | `internal/ai` | Gemini access with retry and model fallback, intent classification, typed read tools, streaming orchestration, validated plan drafts; `Assistant` and `RegisterTools` let other modules use the model, budget and retrieval |
-| `internal/calendar` | Internal scheduling, conflict rules, and encrypted Google Calendar export; exports `CreateEvent` and `ErrorStatus` so curriculum scheduling reuses the same validation, conflict and sync path |
+| `internal/calendar` | Internal scheduling, conflict rules, and encrypted Google Calendar export; exports `CreateEvent` so curriculum scheduling reuses the same validation, conflict and sync path |
 | `internal/curriculum` | Multi-week plans and blocks, AI curriculum and session drafts, date mapping onto training days, all-or-nothing scheduling |
 | `internal/matches` | Fixtures, results, player sheets, zone-tagged events, coach observations, grounded AI match reviews |
 | `internal/analytics` | Team and player trends, training balance (English and Indonesian keyword classifier), weekly session-RPE, metric-cited AI insights |

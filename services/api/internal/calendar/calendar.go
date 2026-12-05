@@ -6,32 +6,31 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"regexp"
 	"strings"
 	"time"
 	_ "time/tzdata"
 
+	"github.com/football-coach-ai/api/internal/apperr"
 	"github.com/football-coach-ai/api/internal/auth"
 	"github.com/football-coach-ai/api/internal/config"
 	"github.com/football-coach-ai/api/internal/httpx"
+	"github.com/football-coach-ai/api/internal/messages"
 	"github.com/football-coach-ai/api/internal/store"
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/riverqueue/river"
 	"golang.org/x/oauth2"
 )
 
 type Service struct {
-	store              *store.Store
-	cfg                config.Config
-	oauth              *oauth2.Config
-	cipher             cipher.AEAD
-	configurationError string
-	queue              *river.Client[pgx.Tx]
-	http               *http.Client
+	store  *store.Store
+	cfg    config.Config
+	oauth  *oauth2.Config
+	cipher cipher.AEAD
+	queue  *river.Client[pgx.Tx]
+	http   *http.Client
 }
 
 func New(cfg config.Config, db *store.Store) (*Service, error) {
@@ -108,24 +107,24 @@ var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]
 func (in *EventInput) validate() (time.Time, time.Time, error) {
 	in.Title = strings.TrimSpace(in.Title)
 	if !uuidPattern.MatchString(in.TeamID) || (in.TrainingID != "" && !uuidPattern.MatchString(in.TrainingID)) || (in.FacilityID != "" && !uuidPattern.MatchString(in.FacilityID)) {
-		return time.Time{}, time.Time{}, problem(400, "team_id, training_id and facility_id must be UUIDs")
+		return time.Time{}, time.Time{}, problem(400, messages.CalendarTeamIDTrainingIDAndFacility)
 	}
 	if in.Title == "" || len(in.Title) > 300 || len(in.Description) > 10000 || len(in.Location) > 1000 {
-		return time.Time{}, time.Time{}, problem(400, "Provide a title of at most 300 characters, location at most 1000, and description at most 10000")
+		return time.Time{}, time.Time{}, problem(400, messages.CalendarProvideTitleOfAtMost300)
 	}
 	switch in.EventType {
 	case "TRAINING", "MATCH", "FRIENDLY", "TOURNAMENT", "RECOVERY", "VIDEO_SESSION", "ASSESSMENT", "TEAM_MEETING", "INDIVIDUAL_SESSION":
 	default:
-		return time.Time{}, time.Time{}, problem(400, "Unsupported event_type")
+		return time.Time{}, time.Time{}, problem(400, messages.CalendarUnsupportedEventType)
 	}
 	if in.TrainingID != "" && in.EventType != "TRAINING" {
-		return time.Time{}, time.Time{}, problem(400, "A training plan must be scheduled as a TRAINING event")
+		return time.Time{}, time.Time{}, problem(400, messages.CalendarTrainingPlanMustBeScheduledAs)
 	}
 	if in.Timezone == "" || in.Timezone == "Local" {
-		return time.Time{}, time.Time{}, problem(400, "timezone must be a named IANA time zone, for example Europe/London")
+		return time.Time{}, time.Time{}, problem(400, messages.CalendarTimezoneMustBeNamedIANATime)
 	}
 	if _, err := time.LoadLocation(in.Timezone); err != nil {
-		return time.Time{}, time.Time{}, problem(400, "timezone must be a valid IANA time zone")
+		return time.Time{}, time.Time{}, problem(400, messages.CalendarTimezoneMustBeValidIANATime)
 	}
 	return parseRange(in.StartsAt, in.EndsAt)
 }
@@ -133,14 +132,14 @@ func (in *EventInput) validate() (time.Time, time.Time, error) {
 func parseRange(from, to string) (time.Time, time.Time, error) {
 	start, err := time.Parse(time.RFC3339, from)
 	if err != nil {
-		return time.Time{}, time.Time{}, problem(400, "Start must be RFC3339 with an explicit UTC offset")
+		return time.Time{}, time.Time{}, problem(400, messages.CalendarStartMustBeRFC3339WithExplicit)
 	}
 	end, err := time.Parse(time.RFC3339, to)
 	if err != nil {
-		return time.Time{}, time.Time{}, problem(400, "End must be RFC3339 with an explicit UTC offset")
+		return time.Time{}, time.Time{}, problem(400, messages.CalendarEndMustBeRFC3339WithExplicit)
 	}
 	if !end.After(start) {
-		return time.Time{}, time.Time{}, problem(400, "End must be after start")
+		return time.Time{}, time.Time{}, problem(400, messages.CalendarEndMustBeAfterStart)
 	}
 	return start, end, nil
 }
@@ -156,27 +155,30 @@ func scanEvent(row pgx.Row) (Event, error) {
 	return e, err
 }
 
+// checkTeam answers 403 only when access is actually denied; a database fault stays a 500 so its
+// cause is logged instead of being mistaken for a permission problem.
 func checkTeam(ctx context.Context, tx pgx.Tx, id string) error {
-	if err := auth.CheckTeam(ctx, tx, id); err != nil {
-		return problem(403, "This team is not accessible")
+	err := auth.CheckTeam(ctx, tx, id)
+	if errors.Is(err, auth.ErrForbidden) {
+		return problem(403, messages.CalendarTeamForbidden)
 	}
-	return nil
+	return err
 }
 
 func (s *Service) listEvents(w http.ResponseWriter, r *http.Request) {
 	p := auth.Current(r.Context())
 	from, to, err := parseRange(r.URL.Query().Get("from"), r.URL.Query().Get("to"))
 	if err != nil {
-		respondError(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	if to.Sub(from) > 366*24*time.Hour {
-		respondError(w, r, problem(400, "Calendar queries must span at most 366 days"))
+		httpx.Fail(w, r, problem(400, messages.CalendarCalendarQueriesMustSpanAtMost))
 		return
 	}
 	teamID := r.URL.Query().Get("team_id")
 	if teamID != "" && !uuidPattern.MatchString(teamID) {
-		respondError(w, r, problem(400, "team_id must be a UUID"))
+		httpx.Fail(w, r, problem(400, messages.CalendarTeamIDMustBeUUID))
 		return
 	}
 	items := make([]Event, 0)
@@ -207,7 +209,7 @@ func (s *Service) listEvents(w http.ResponseWriter, r *http.Request) {
 			return rows.Err()
 		}
 		if !auth.HasPermission(p, "team:read") {
-			return problem(403, "Calendar access is not permitted")
+			return problem(403, messages.CalendarCalendarAccessIsNotPermitted)
 		}
 		allowed := []string{}
 		if teamID != "" {
@@ -254,10 +256,10 @@ func (s *Service) listEvents(w http.ResponseWriter, r *http.Request) {
 		return rows.Err()
 	})
 	if err == nil && len(items) > 2000 {
-		err = problem(422, "Too many events; choose a smaller date range or one team")
+		err = problem(422, messages.CalendarTooManyEventsChooseSmallerDate)
 	}
 	if err != nil {
-		respondError(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	httpx.JSON(w, 200, map[string]any{"items": items})
@@ -273,14 +275,14 @@ func (s *Service) saveEvent(w http.ResponseWriter, r *http.Request, update bool)
 	}
 	start, end, err := in.validate()
 	if err != nil {
-		respondError(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	id := store.NewID()
 	if update {
 		id = chi.URLParam(r, "event")
 		if !uuidPattern.MatchString(id) || in.Version < 1 {
-			respondError(w, r, problem(400, "A valid event and version are required"))
+			httpx.Fail(w, r, problem(400, messages.CalendarValidEventAndVersionAreRequired))
 			return
 		}
 	}
@@ -296,7 +298,7 @@ func (s *Service) saveEvent(w http.ResponseWriter, r *http.Request, update bool)
 		return err
 	})
 	if err != nil {
-		respondError(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	status := 201
@@ -318,10 +320,6 @@ func (s *Service) CreateEvent(ctx context.Context, tx pgx.Tx, p auth.Principal, 
 	return s.writeEvent(auth.WithPrincipal(ctx, p), tx, p, in, start, end, store.NewID(), false)
 }
 
-// ErrorStatus is the HTTP status and message the calendar endpoint sends for an error returned
-// by CreateEvent, so other scheduling workflows report conflicts in the same words.
-func ErrorStatus(err error) (int, string) { return errorResponse(err) }
-
 // writeEvent is the single create/update path. The caller has validated the input.
 func (s *Service) writeEvent(ctx context.Context, tx pgx.Tx, p auth.Principal, in EventInput, start, end time.Time, id string, update bool) (Event, error) {
 	if err := checkTeam(ctx, tx, in.TeamID); err != nil {
@@ -336,13 +334,13 @@ func (s *Service) writeEvent(ctx context.Context, tx pgx.Tx, p auth.Principal, i
 			return Event{}, err
 		}
 		if old.Version != in.Version {
-			return Event{}, problem(409, "Event changed; reload before editing")
+			return Event{}, problem(409, messages.CalendarEventChangedReloadBeforeEditing)
 		}
 		if old.Status == "CANCELLED" {
-			return Event{}, problem(409, "Cancelled events cannot be edited; create a new event")
+			return Event{}, problem(409, messages.CalendarCancelledEventsCannotBeEditedCreate)
 		}
 		if old.TeamID != in.TeamID || pointerValue(old.TrainingID) != in.TrainingID {
-			return Event{}, problem(409, "An event's team and training link cannot be changed; cancel it and schedule a new event")
+			return Event{}, problem(409, messages.CalendarEventSTeamAndTrainingLink)
 		}
 	}
 	if in.FacilityID != "" {
@@ -351,7 +349,7 @@ func (s *Service) writeEvent(ctx context.Context, tx pgx.Tx, p auth.Principal, i
 			return Event{}, err
 		}
 		if !exists {
-			return Event{}, problem(404, "Facility not found")
+			return Event{}, problem(404, messages.CalendarFacilityNotFound)
 		}
 	}
 	var plan []byte
@@ -361,10 +359,10 @@ func (s *Service) writeEvent(ctx context.Context, tx pgx.Tx, p auth.Principal, i
 			return Event{}, err
 		}
 		if team != in.TeamID {
-			return Event{}, problem(400, "Training belongs to a different team")
+			return Event{}, problem(400, messages.CalendarTrainingBelongsToDifferentTeam)
 		}
 		if (!update && status != "APPROVED") || (update && status != "SCHEDULED") {
-			return Event{}, problem(409, "Only approved plans may be scheduled; existing linked plans must remain scheduled")
+			return Event{}, problem(409, messages.CalendarOnlyApprovedPlansMayBeScheduled)
 		}
 	}
 	var event Event
@@ -405,7 +403,7 @@ func (s *Service) cancelEvent(w http.ResponseWriter, r *http.Request) {
 	}
 	id := chi.URLParam(r, "event")
 	if !uuidPattern.MatchString(id) || in.Version < 1 || !in.Confirmed {
-		respondError(w, r, problem(400, "Cancellation requires a valid event, version and confirmed=true"))
+		httpx.Fail(w, r, problem(400, messages.CalendarCancellationRequiresValidEventVersionAnd))
 		return
 	}
 	p := auth.Current(r.Context())
@@ -420,7 +418,7 @@ func (s *Service) cancelEvent(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if event.Version != in.Version {
-			return problem(409, "Event changed; reload before cancelling")
+			return problem(409, messages.CalendarEventChangedReloadBeforeCancelling)
 		}
 		if event.Status == "CANCELLED" {
 			return nil
@@ -441,7 +439,7 @@ func (s *Service) cancelEvent(w http.ResponseWriter, r *http.Request) {
 		return s.enqueueEvent(r.Context(), tx, p, id)
 	})
 	if err != nil {
-		respondError(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	httpx.JSON(w, 200, event)
@@ -497,45 +495,9 @@ func pointerValue(s *string) string {
 	return *s
 }
 
-type apiError struct {
-	status  int
-	message string
-}
-
-func (e *apiError) Error() string              { return e.message }
-func problem(status int, message string) error { return &apiError{status, message} }
-
-func respondError(w http.ResponseWriter, r *http.Request, err error) {
-	status, message := errorResponse(err)
-	if status >= 500 {
-		slog.ErrorContext(r.Context(), "calendar request failed", "path", r.URL.Path, "error", message)
-	}
-	httpx.Error(w, status, message)
-}
-
-func errorResponse(err error) (int, string) {
-	var api *apiError
-	if errors.As(err, &api) {
-		return api.status, api.message
-	}
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 404, "Resource not found"
-	}
-	var pg *pgconn.PgError
-	if errors.As(err, &pg) {
-		switch pg.Code {
-		case "23P01":
-			return 409, "The team or facility already has an overlapping event"
-		case "23505":
-			return 409, "This training is already scheduled or the resource already exists"
-		case "23503":
-			return 400, "A referenced resource is unavailable in this organization"
-		case "22P02", "23514":
-			return 400, "Invalid calendar input"
-		}
-	}
-	return 500, "Calendar operation failed; please retry"
-}
+// problem is a calendar error with the status the coach should see. Database errors are mapped,
+// and every 5xx logged with its cause, by httpx.Fail at the boundary.
+func problem(status int, message string) error { return apperr.FromStatus(status, message) }
 
 func audit(ctx context.Context, tx pgx.Tx, p auth.Principal, action, resource, id string, metadata any) error {
 	raw, err := json.Marshal(metadata)

@@ -10,7 +10,9 @@ import (
 	"google.golang.org/genai"
 
 	"github.com/football-coach-ai/api/internal/config"
+	"github.com/football-coach-ai/api/internal/messages"
 	"github.com/football-coach-ai/api/internal/rag"
+	"github.com/football-coach-ai/api/internal/training"
 )
 
 func init() { retryPause = time.Millisecond }
@@ -88,9 +90,60 @@ func TestWithFallbackReportsEveryFailure(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "every configured Gemini model failed") || !strings.Contains(err.Error(), "a:") || !strings.Contains(err.Error(), "b:") {
 		t.Fatalf("unexpected error %v", err)
 	}
-	if !strings.Contains(friendlyModelError(err), "Every configured Gemini model") {
-		t.Fatalf("coach message %q", friendlyModelError(err))
+	if failure := modelFailure(err); failure.Message != messages.ModelOverloaded || failure.Code != CodeModelOverloaded {
+		t.Fatalf("coach message %q (%s)", failure.Message, failure.Code)
 	}
+}
+
+// The coach sees a sentence chosen from the error's type; the provider's text, status details and
+// setting names stay in the cause, which only reaches the log.
+func TestModelFailureHidesProviderErrors(t *testing.T) {
+	cases := []struct {
+		err     error
+		code    string
+		message string
+	}{
+		{genai.APIError{Code: 429, Message: "quota exceeded for project 1234"}, CodeModelRateLimited, messages.ModelRateLimited},
+		{genai.APIError{Code: 403, Message: "API key not valid"}, CodeModelMisconfigured, messages.ModelKeyRejected},
+		{genai.APIError{Code: 404, Message: "models/x is not found"}, CodeModelMisconfigured, messages.ModelMissing},
+		{genai.APIError{Code: 503, Message: "high demand"}, CodeModelOverloaded, messages.ModelUnavailable},
+		{context.DeadlineExceeded, CodeModelTimeout, messages.ModelTimeout},
+		{errSilentModel, CodeModelTimeout, messages.ModelTimeout},
+		{errors.New("pq: connection reset by peer"), CodeModelFailed, messages.ModelFailed},
+	}
+	for _, c := range cases {
+		failure := modelFailure(c.err)
+		if failure.Code != c.code || failure.Message != c.message || failure.Status() != 502 || failure.Cause == nil {
+			t.Errorf("%v: got %s %q %d", c.err, failure.Code, failure.Message, failure.Status())
+		}
+		if strings.Contains(failure.Message, "GEMINI") || strings.Contains(failure.Message, "1234") || strings.Contains(failure.Message, "reset") {
+			t.Errorf("%v leaked into the coach message %q", c.err, failure.Message)
+		}
+	}
+	if failure := modelFailure(ErrBudget); failure != ErrBudget || failure.Status() != 429 {
+		t.Fatalf("the budget error keeps its identity and status, got %v", failure)
+	}
+	if ErrUnconfigured.Status() != 503 || strings.Contains(ErrUnconfigured.Message, "GEMINI_API_KEY") {
+		t.Fatalf("unconfigured must be a 503 without setting names: %q", ErrUnconfigured.Message)
+	}
+}
+
+func TestPlanFailureNoteQuotesOnlyValidationMessages(t *testing.T) {
+	plan := validPlanForNote()
+	if err := training.ValidatePlan(plan); err == nil {
+		t.Fatal("the fixture must be rejected")
+	} else if note := planFailureNote(err); !strings.Contains(note, "expected 90") || strings.Contains(note, "..") {
+		t.Fatalf("a validation failure explains itself: %q", note)
+	}
+	if note := planFailureNote(errors.New("ERROR: deadlock detected (SQLSTATE 40P01)")); note != messages.PlanNotDraftedGeneric {
+		t.Fatalf("a database error must not reach the stored answer: %q", note)
+	}
+}
+
+func validPlanForNote() []byte {
+	return []byte(`{"title":"t","primary_objective":"o","duration_minutes":90,"training_load":"LOW","player_count":10,
+	"why_this_session":"w","activities":[{"title":"a","duration_minutes":60,"objective":"o","setup":"s","rules":[],
+	"coaching_points":[],"progressions":[],"regressions":[],"equipment":[]}],"equipment":[],"success_metrics":[],"source_ids":[]}`)
 }
 
 func TestPatientlyWaitsOutQuotaAndLoadButNotPermanentErrors(t *testing.T) {

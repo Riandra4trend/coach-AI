@@ -11,6 +11,7 @@ import (
 
 	"google.golang.org/genai"
 
+	"github.com/football-coach-ai/api/internal/logx"
 	"github.com/football-coach-ai/api/internal/rag"
 )
 
@@ -27,6 +28,14 @@ var firstChunkTimeout = 40 * time.Second
 var retryPause = 1500 * time.Millisecond
 
 var errSilentModel = errors.New("the model sent nothing before the time limit")
+
+// errAllModels marks a call that exhausted every configured model, so the coach is told the
+// service is saturated rather than that something is misconfigured.
+var errAllModels = errors.New("every configured Gemini model failed")
+
+// fallbackLog keeps a provider outage to one warning per model a minute; the repeats, and every
+// retry of an embedding batch, are logged at debug.
+var fallbackLog = logx.NewThrottle(time.Minute)
 
 // unavailable remembers models the API reported as missing for this key, so later requests
 // skip them instead of paying for a guaranteed 404.
@@ -108,11 +117,15 @@ func patiently[T any](ctx context.Context, call func() (T, error)) (T, error) {
 		if err != nil && dailyQuota(err) {
 			return value, fmt.Errorf("%w: %w", rag.ErrDailyQuota, err)
 		}
-		if err == nil || attempt == len(embedPauses) || !quotaOrLoad(err) {
+		if err == nil || !quotaOrLoad(err) {
 			return value, err
 		}
-		slog.WarnContext(ctx, "gemini refused an embedding batch, retrying after a pause",
-			"attempt", attempt+1, "wait", embedPauses[attempt].String(), "error", shortError(err))
+		if attempt == len(embedPauses) {
+			slog.WarnContext(ctx, "ai.embedding_gave_up", "attempts", attempt+1, logx.KeyError, shortError(err))
+			return value, err
+		}
+		slog.DebugContext(ctx, "ai.embedding_retry",
+			"attempt", attempt+1, "wait", embedPauses[attempt].String(), logx.KeyError, shortError(err))
 		if err := pause(ctx, embedPauses[attempt]); err != nil {
 			return value, err
 		}
@@ -197,9 +210,10 @@ func withFallback(ctx context.Context, candidates []string, delivered func() boo
 				break
 			}
 		}
-		slog.WarnContext(ctx, "gemini model unavailable, trying the next configured model", "model", model, "error", shortError(last))
+		slog.Log(ctx, fallbackLog.Level(model, slog.LevelWarn), "ai.model_fallback", "model", model,
+			"detail", "trying the next configured model", logx.KeyError, shortError(last))
 	}
-	return "", fmt.Errorf("every configured Gemini model failed (%s): %w", strings.Join(failures, "; "), last)
+	return "", fmt.Errorf("%w (%s): %w", errAllModels, strings.Join(failures, "; "), last)
 }
 
 func shortError(err error) string {

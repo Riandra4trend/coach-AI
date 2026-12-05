@@ -2,8 +2,9 @@
 
 import Link from "next/link";
 import { useMutation } from "@tanstack/react-query";
-import { APIError, api, dateTime, errorMessage, orgPath } from "../../lib/api";
+import { APIError, api, dateTime, errorMessage, errorReference, orgPath } from "../../lib/api";
 import { formatNumber, insightKinds, items, type Insight, type InsightsResponse, type MetricValue } from "../../lib/analytics";
+import { ErrorReference } from "../error-reference";
 
 function evidence(key: string, metric: MetricValue | undefined): string {
   if (!metric) return key;
@@ -41,6 +42,7 @@ function Failure({ error, retry }: { error: unknown; retry: () => void }) {
   return (
     <div className="notice error" role="alert">
       {message}
+      <ErrorReference reference={errorReference(error)} />
       <p style={{ marginTop: 8 }}><button className="button secondary small" type="button" onClick={retry}>Try again</button></p>
     </div>
   );

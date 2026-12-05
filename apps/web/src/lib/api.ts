@@ -1,20 +1,20 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ERROR_MESSAGE } from "../messages";
+import { EApiError, failureFromResponse, invalidResponse, parseJson, streamFailure } from "./api-error";
+import { displayMessage } from "./api-error-view";
+import { fetchOrFail, isAbort } from "./api-fetch";
+import { HTTP_HEADER, HTTP_STATUS } from "./http";
 
-export class APIError extends Error {
-  constructor(message: string, public status: number) { super(message); this.name = "APIError"; }
-}
+export { EApiError as APIError } from "./api-error";
+export { errorField, errorReference } from "./api-error-view";
 export function csrfToken(): string {
   if (typeof document === "undefined") return "";
   const value = document.cookie.split("; ").find((cookie) => cookie.startsWith("coach_csrf="));
   return value ? decodeURIComponent(value.slice("coach_csrf=".length)) : "";
 }
-export async function responseError(response: Response): Promise<APIError> {
-  const text = await response.text();
-  try {
-    const data: unknown = JSON.parse(text);
-    if (data && typeof data === "object" && "error" in data && typeof data.error === "string") return new APIError(data.error, response.status);
-  } catch { /* An upstream proxy can return plain text instead of JSON. */ }
-  return new APIError(text || `Request failed (${response.status}).`, response.status);
+export async function responseError(response: Response): Promise<EApiError> {
+  const text = await response.text().catch((): string => "");
+  return new EApiError(failureFromResponse(response.status, text, response.headers.get(HTTP_HEADER.REQUEST_ID)));
 }
 export async function api<T>(path: string, options: { method?: string; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
   const method = options.method || "GET";
@@ -23,11 +23,14 @@ export async function api<T>(path: string, options: { method?: string; body?: un
   let body: BodyInit | undefined;
   if (options.body instanceof FormData) body = options.body;
   else if (options.body !== undefined) { headers.set("Content-Type", "application/json"); body = JSON.stringify(options.body); }
-  const response = await fetch(path, { method, body, headers, credentials: "same-origin", signal: options.signal });
+  const response = await fetchOrFail(path, { method, body, headers, credentials: "same-origin", signal: options.signal });
   if (!response.ok) throw await responseError(response);
-  if (response.status === 204) return undefined as T;
+  if (response.status === HTTP_STATUS.NO_CONTENT) return undefined as T;
   const text = await response.text();
-  return (text ? JSON.parse(text) : undefined) as T;
+  if (!text) return undefined as T;
+  const parsed = parseJson(text);
+  if (!parsed.valid) throw invalidResponse(response.status, response.headers.get(HTTP_HEADER.REQUEST_ID));
+  return parsed.value as T;
 }
 export function useResource<T>(path: string | null, poll?: number) {
   return useQuery<T, Error>({ queryKey: [path], queryFn: ({ signal }) => api<T>(path!, { signal }), enabled: !!path, refetchInterval: poll, retry: false });
@@ -42,7 +45,7 @@ export function queryString(values: Record<string, string | undefined>): string 
   for (const [key, value] of Object.entries(values)) if (value) result.set(key, value);
   return result.size ? `?${result}` : "";
 }
-export function errorMessage(error: unknown): string { return error instanceof Error ? error.message : "The request could not be completed."; }
+export function errorMessage(error: unknown): string { return displayMessage(error); }
 export function lines(value: string): string[] { return value.split("\n").map((line) => line.trim()).filter(Boolean); }
 export function dateTime(value: string, timezone?: string): string {
   return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short", ...(timezone ? { timeZone: timezone } : {}) }).format(new Date(value));
@@ -53,9 +56,10 @@ export function localDateTime(value: string): string {
 }
 export type StreamEvent = { event: string; data: unknown };
 export async function streamMessage(path: string, message: string, signal: AbortSignal, receive: (event: StreamEvent) => void): Promise<void> {
-  const response = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", Accept: "text/event-stream", "X-CSRF-Token": csrfToken() }, credentials: "same-origin", body: JSON.stringify({ message }), signal });
+  const response = await fetchOrFail(path, { method: "POST", headers: { "Content-Type": "application/json", Accept: "text/event-stream", "X-CSRF-Token": csrfToken() }, credentials: "same-origin", body: JSON.stringify({ message }), signal });
   if (!response.ok) throw await responseError(response);
-  if (!response.body) throw new Error("The server did not provide a response stream.");
+  if (!response.body) throw new Error(ERROR_MESSAGE.STREAM_MISSING);
+  const requestId = response.headers.get(HTTP_HEADER.REQUEST_ID);
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -68,14 +72,18 @@ export async function streamMessage(path: string, message: string, signal: Abort
       if (line.startsWith("data:")) data.push(line.slice(5).trimStart());
     }
     if (!data.length) return;
-    const parsed: unknown = JSON.parse(data.join("\n"));
-    if (event === "error") throw new Error(parsed && typeof parsed === "object" && "error" in parsed ? String(parsed.error) : "The coach response failed.");
+    const payload = data.join("\n");
+    if (event === "error") throw streamFailure(payload, response.status, requestId);
+    const parsed = parseJson(payload);
+    if (!parsed.valid) throw invalidResponse(response.status, requestId);
     if (event === "done") completed = true;
-    receive({ event, data: parsed });
+    receive({ event, data: parsed.value });
   };
   try {
     while (true) {
-      const { value, done } = await reader.read();
+      const { value, done } = await reader.read().catch((failure: unknown) => {
+        throw isAbort(failure, signal) ? failure : new Error(ERROR_MESSAGE.STREAM_INTERRUPTED);
+      });
       buffer += decoder.decode(value, { stream: !done });
       let boundary: RegExpExecArray | null;
       while ((boundary = /\r?\n\r?\n/.exec(buffer))) {
@@ -85,6 +93,6 @@ export async function streamMessage(path: string, message: string, signal: Abort
       if (done) break;
     }
     if (buffer.trim()) dispatch(buffer);
-    if (!completed) throw new Error("The response was interrupted before completion. Your conversation history can be refreshed.");
+    if (!completed) throw new Error(ERROR_MESSAGE.STREAM_INTERRUPTED);
   } finally { await reader.cancel().catch(() => undefined); reader.releaseLock(); }
 }

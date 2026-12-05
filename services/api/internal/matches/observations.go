@@ -2,6 +2,7 @@ package matches
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/football-coach-ai/api/internal/auth"
 	"github.com/football-coach-ai/api/internal/httpx"
+	"github.com/football-coach-ai/api/internal/messages"
 	"github.com/football-coach-ai/api/internal/store"
 )
 
@@ -97,7 +99,7 @@ func queryObservations(ctx context.Context, tx pgx.Tx, f observationFilter) ([]O
 func optionalID(value, field string) (string, error) {
 	value = strings.TrimSpace(value)
 	if value != "" && !auth.ValidID(value) {
-		return "", fail(400, field+" must be a valid identifier.")
+		return "", fail(400, fmt.Sprintf(messages.MatchesMustBeValidIdentifier, field))
 	}
 	return value, nil
 }
@@ -106,7 +108,7 @@ func (s *Service) listObservations(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	f := observationFilter{TeamID: query.Get("team_id"), Limit: 50}
 	if !auth.ValidID(f.TeamID) {
-		respond(w, r, fail(400, "team_id is required and must be a valid team identifier."))
+		httpx.Fail(w, r, fail(400, messages.MatchesTeamIDIsRequiredAndMust))
 		return
 	}
 	var err error
@@ -116,14 +118,14 @@ func (s *Service) listObservations(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
-		respond(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	f.Category = strings.ToUpper(strings.TrimSpace(query.Get("category")))
 	if raw := query.Get("limit"); raw != "" {
 		parsed, err := strconv.Atoi(raw)
 		if err != nil || parsed < 1 || parsed > 200 {
-			respond(w, r, fail(400, "limit must be between 1 and 200."))
+			httpx.Fail(w, r, fail(400, messages.MatchesLimitMustBeBetween1And))
 			return
 		}
 		f.Limit = parsed
@@ -175,7 +177,7 @@ func normaliseTag(tag string) string {
 func (in *observationInput) clean() error {
 	var err error
 	if !auth.ValidID(in.TeamID) {
-		return fail(400, "team_id must be a valid team identifier.")
+		return fail(400, messages.MatchesTeamIDMustBeValidTeam)
 	}
 	if in.PlayerID, err = optionalID(in.PlayerID, "player_id"); err != nil {
 		return err
@@ -188,18 +190,18 @@ func (in *observationInput) clean() error {
 	}
 	in.Category = strings.ToUpper(strings.TrimSpace(in.Category))
 	if !member(ObservationCategories, in.Category) {
-		return fail(400, "Category must be TECHNICAL, TACTICAL, PHYSICAL, PSYCHOLOGICAL, SOCIAL or GENERAL.")
+		return fail(400, messages.MatchesCategoryMustBeTechnicalTacticalPhysical)
 	}
 	in.Severity = strings.ToUpper(strings.TrimSpace(in.Severity))
 	if in.Severity == "" {
 		in.Severity = "NORMAL"
 	}
 	if !member(Severities, in.Severity) {
-		return fail(400, "Severity must be LOW, NORMAL or HIGH.")
+		return fail(400, messages.MatchesSeverityMustBeLowNormalOr)
 	}
 	in.Observation = strings.TrimSpace(in.Observation)
 	if len([]rune(in.Observation)) < 3 || tooLong(in.Observation, 2000) {
-		return fail(400, "Write the observation in 3 to 2000 characters.")
+		return fail(400, messages.MatchesWriteObservationIn3To2000)
 	}
 	tags := make([]string, 0, len(in.Tags))
 	seen := map[string]bool{}
@@ -209,13 +211,13 @@ func (in *observationInput) clean() error {
 			continue
 		}
 		if tooLong(tag, 40) {
-			return fail(400, "Each tag must be at most 40 characters.")
+			return fail(400, messages.MatchesEachTagMustBeAtMost)
 		}
 		seen[tag] = true
 		tags = append(tags, tag)
 	}
 	if len(tags) > 12 {
-		return fail(400, "Use at most 12 tags.")
+		return fail(400, messages.MatchesUseAtMost12Tags)
 	}
 	in.Tags = tags
 	return nil
@@ -235,7 +237,7 @@ func linkedToTeam(ctx context.Context, tx pgx.Tx, table, id, teamID, label strin
 		return err
 	}
 	if !ok {
-		return fail(400, "The linked "+label+" does not belong to this team.")
+		return fail(400, fmt.Sprintf(messages.MatchesLinkedDoesNotBelongToThis, label))
 	}
 	return nil
 }
@@ -246,7 +248,7 @@ func (s *Service) createObservation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := in.clean(); err != nil {
-		respond(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	p := auth.Current(r.Context())
@@ -289,7 +291,7 @@ func (s *Service) createObservation(w http.ResponseWriter, r *http.Request) {
 func (s *Service) deleteObservation(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "observation")
 	if !auth.ValidID(id) {
-		respond(w, r, fail(400, "Invalid observation identifier."))
+		httpx.Fail(w, r, fail(400, messages.MatchesInvalidObservationIdentifier))
 		return
 	}
 	p := auth.Current(r.Context())
@@ -303,7 +305,7 @@ func (s *Service) deleteObservation(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if !canDeleteObservation(p, createdBy) {
-			return fail(403, "Only the coach who wrote this observation, or staff who manage the team, can delete it.")
+			return fail(403, messages.MatchesOnlyCoachWhoWroteThisObservation)
 		}
 		if _, err := tx.Exec(r.Context(), `DELETE FROM coach_observations WHERE organization_id=$1 AND id=$2`, p.OrganizationID, id); err != nil {
 			return err

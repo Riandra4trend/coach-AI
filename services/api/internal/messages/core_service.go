@@ -1,0 +1,25 @@
+package messages
+
+const (
+	CoreIsRequiredAndMustBeAt               = "%s is required and must be at most %s characters."
+	CoreAcademyIDMustBeValidIdentifier      = "academy_id must be a valid identifier."
+	CoreTypicalSessionDurationMustBeBetween = "Typical session duration must be between 20 and 300 minutes."
+	CoreTrainingDaysMustBeWeekdayNames      = "Training days must be weekday names such as TUESDAY."
+	CoreDominantFootMustBeLeftRight         = "Dominant foot must be LEFT, RIGHT or BOTH."
+	CorePlayerStatusMustBeAvailableInjured  = "Player status must be AVAILABLE, INJURED, UNAVAILABLE, REHABILITATION or INACTIVE."
+	CoreShirtNumberMustBeBetween0           = "Shirt number must be between 0 and 999."
+	CoreDateOfBirthMustBePast               = "Date of birth must be a past date formatted YYYY-MM-DD."
+	CoreInvalidPlayerIdentifier             = "Invalid player identifier."
+	CoreQuantityMustBeBetween0And           = "Quantity must be between 0 and 100000."
+	CoreConditionMustBeGoodFairOr           = "Condition must be GOOD, FAIR or BROKEN."
+	CoreCapacityMustBeBetween1And           = "Capacity must be between 1 and 100 simultaneous sessions."
+	CoreRoleMustBeOneOfSupported            = "Role must be one of the supported organization roles."
+	CoreUnknownPermission                   = "Unknown permission: %s"
+	CoreTeamAssignmentsMustBeValidTeam      = "Team assignments must be valid team identifiers."
+	CoreProvideEmailAddressOfAccountThat    = "Provide the email address of an account that has already signed in."
+	CoreNoAccountWithThatEmailHas           = "No account with that email has signed in yet. Ask them to sign in once, then add them."
+	CoreInvalidMemberIdentifier             = "Invalid member identifier."
+	CoreThatMemberIsNotPartOf               = "That member is not part of this organization."
+	CorePromoteAnotherOwnerBeforeChangingOr = "Promote another owner before changing or removing the last owner."
+	CoreInvalidNotificationIdentifier       = "Invalid notification identifier."
+)

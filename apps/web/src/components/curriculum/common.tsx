@@ -2,8 +2,9 @@
 
 import Link from "next/link";
 import type { ReactNode } from "react";
-import { errorMessage } from "../../lib/api";
+import { errorMessage, errorReference } from "../../lib/api";
 import { hasStatus, loadLabel, statusLabel, statusTone } from "../../lib/curriculum";
+import { ErrorReference } from "../error-reference";
 
 export function StatusBadge({ status }: { status: string }) {
   return <span className={`badge ${statusTone(status)}`}>{statusLabel(status)}</span>;
@@ -37,6 +38,7 @@ export function ActionError({ error, onReload, reloadLabel = "Reload latest vers
     <div className="notice error" role="alert">
       {forbidden && <strong>Not permitted. </strong>}
       {errorMessage(error)}
+      <ErrorReference reference={errorReference(error)} />
       {hasStatus(error, 409) && onReload && (
         <div style={{ marginTop: 8 }}>
           <button className="button secondary small" type="button" onClick={onReload}>{reloadLabel}</button>

@@ -3,16 +3,16 @@ package core
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/football-coach-ai/api/internal/auth"
 	"github.com/football-coach-ai/api/internal/httpx"
+	"github.com/football-coach-ai/api/internal/messages"
 	"github.com/football-coach-ai/api/internal/store"
 	"github.com/football-coach-ai/api/internal/training"
 )
@@ -73,9 +73,11 @@ func (s *Service) createTraining(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		var err error
+		// A plan the coach can fix comes back from training as a 422 validation error; anything
+		// else (a database fault, a deadline) stays a server error with its cause logged.
 		session, err = training.Insert(r.Context(), tx, p.OrganizationID, in.TeamID, p.UserID, "COACH_CREATED", in.Plan)
 		if err != nil {
-			return planError(err)
+			return err
 		}
 		return audit(r.Context(), tx, "training.drafted", "training_session", session.ID, map[string]any{"origin": "COACH_CREATED"})
 	}) {
@@ -83,21 +85,10 @@ func (s *Service) createTraining(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// planError turns validation failures into a 422 the coach can act on, while leaving
-// genuine database faults as server errors.
-func planError(err error) error {
-	var pg *pgconn.PgError
-	if errors.As(err, &pg) || errors.Is(err, pgx.ErrNoRows) || errors.Is(err, auth.ErrForbidden) {
-		return err
-	}
-	// Everything else from plan parsing and persistence is a rejected plan the coach can fix.
-	return fail(422, err.Error())
-}
-
 func (s *Service) loadTraining(ctx context.Context, tx pgx.Tx, id string, lock bool) (training.Session, error) {
 	p := auth.Current(ctx)
 	if !auth.ValidID(id) {
-		return training.Session{}, fail(400, "Invalid training identifier.")
+		return training.Session{}, fail(400, messages.CoreInvalidTrainingIdentifier)
 	}
 	query := `SELECT ` + training.Columns + ` FROM training_sessions WHERE organization_id=$1 AND id=$2`
 	if lock {
@@ -164,7 +155,7 @@ func (s *Service) updateTraining(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.Version < 1 {
-		respond(w, r, fail(400, "Include the version you are editing."))
+		httpx.Fail(w, r, fail(400, messages.CoreIncludeVersionYouAreEditing))
 		return
 	}
 	id := chi.URLParam(r, "session")
@@ -176,17 +167,17 @@ func (s *Service) updateTraining(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if current.Version != in.Version {
-			return fail(409, "This session changed since you opened it. Reload and reapply your edits.")
+			return fail(409, messages.CoreThisSessionChangedSinceYouOpened)
 		}
 		switch current.Status {
 		case "SCHEDULED":
-			return fail(409, "Cancel the scheduled calendar event before editing this session.")
+			return fail(409, messages.CoreCancelScheduledCalendarEventBeforeEditing)
 		case "COMPLETED", "CANCELLED", "ARCHIVED":
-			return fail(409, "Completed and archived sessions are kept as history. Duplicate this session to build on it.")
+			return fail(409, messages.CoreCompletedAndArchivedSessionsAreKept)
 		}
 		session, err = training.Update(r.Context(), tx, p.OrganizationID, id, in.Version, in.Plan)
 		if err != nil {
-			return planError(err)
+			return err
 		}
 		return audit(r.Context(), tx, "training.updated", "training_session", id, map[string]any{"version": session.Version})
 	}) {
@@ -212,10 +203,10 @@ func (s *Service) approveTraining(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if current.Version != in.Version {
-			return fail(409, "This session changed since you reviewed it. Reload before approving.")
+			return fail(409, messages.CoreThisSessionChangedSinceYouReviewed)
 		}
 		if current.Status != "DRAFT" {
-			return fail(409, "Only draft sessions can be approved. This session is "+current.Status+".")
+			return fail(409, fmt.Sprintf(messages.CoreOnlyDraftSessionsCanBeApproved, current.Status))
 		}
 		session, err = training.Scan(tx.QueryRow(r.Context(),
 			`UPDATE training_sessions SET status='APPROVED',version=version+1,updated_at=now()
@@ -248,7 +239,7 @@ func (s *Service) createFeedback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.Attendance < 0 || in.Attendance > 100 || in.ActualDuration < 1 || in.ActualDuration > 600 || in.RPE < 1 || in.RPE > 10 {
-		respond(w, r, fail(400, "Attendance 0-100, duration 1-600 minutes and RPE 1-10 are required."))
+		httpx.Fail(w, r, fail(400, messages.CoreAttendance0100Duration1600))
 		return
 	}
 	id := chi.URLParam(r, "session")
@@ -260,7 +251,7 @@ func (s *Service) createFeedback(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if current.Status == "DRAFT" || current.Status == "CANCELLED" || current.Status == "ARCHIVED" {
-			return fail(409, "Record feedback for a session that was approved or delivered.")
+			return fail(409, messages.CoreRecordFeedbackForSessionThatWas)
 		}
 		feedback = training.Feedback{
 			ID: store.NewID(), Attendance: in.Attendance, ActualDuration: in.ActualDuration,

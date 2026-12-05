@@ -14,9 +14,19 @@ import (
 	"unicode"
 
 	"golang.org/x/net/html"
+
+	"github.com/football-coach-ai/api/internal/apperr"
+	"github.com/football-coach-ai/api/internal/messages"
 )
 
-var ErrOCRRequired = errors.New("PDF has no extractable text; run OCR on the original and upload a searchable PDF")
+var ErrOCRRequired = errors.New(messages.DocumentNeedsOCR)
+
+// Failures the coach can act on carry their own message to the document's status; anything else
+// (a missing pdftotext binary, a parser error) is logged and shown as a generic indexing failure.
+var (
+	errTextTooLarge    = apperr.New(apperr.KindValidation, messages.DocumentTextTooLarge)
+	errDOCXMissingBody = apperr.New(apperr.KindValidation, messages.DocumentDOCXMissingBody)
+)
 
 type Paragraph struct {
 	Text    string
@@ -120,7 +130,7 @@ type limitedBuffer struct{ bytes.Buffer }
 
 func (b *limitedBuffer) Write(p []byte) (int, error) {
 	if b.Len()+len(p) > 16<<20 {
-		return 0, fmt.Errorf("extracted text exceeds 16 MiB")
+		return 0, errTextTooLarge
 	}
 	return b.Buffer.Write(p)
 }
@@ -227,7 +237,7 @@ func extractDOCX(data []byte) ([]Paragraph, error) {
 		}
 		return result, nil
 	}
-	return nil, fmt.Errorf("DOCX is missing word/document.xml")
+	return nil, errDOCXMissingBody
 }
 
 // ChunkParagraphs retains paragraph boundaries and never overlaps across a page or heading.

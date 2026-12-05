@@ -4,6 +4,93 @@
  */
 
 export interface paths {
+    "/healthz": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Liveness, with the running version
+         * @description Answers from the process alone and never checks a dependency.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The API process is running */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Liveness"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ready": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Readiness, with the running version and each dependency
+         * @description Pings PostgreSQL with a two-second limit.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Every dependency answered */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Readiness"];
+                    };
+                };
+                /** @description A dependency did not answer */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Readiness"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/status": {
         parameters: {
             query?: never;
@@ -3570,8 +3657,34 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description The one envelope every failure is answered with, including the `error` event of a chat stream. */
         Error: {
+            /** @description A message written for the person using the app */
             error: string;
+            /** @description A stable code for the failure, such as not_found or ai_unconfigured */
+            code: string;
+            /** @description The request id, also sent as the X-Request-Id header and written on the request's log lines */
+            request_id: string;
+            /** @description The input at fault, when a single field is */
+            field?: string;
+        };
+        Liveness: {
+            /** @enum {string} */
+            status: "ok";
+            /** @description The root package.json version the build was stamped with */
+            version: string;
+        };
+        Readiness: {
+            /** @enum {string} */
+            status: "ready" | "not-ready";
+            /** @description The root package.json version the build was stamped with */
+            version: string;
+            dependencies: {
+                /** @enum {string} */
+                name: "database";
+                /** @enum {string} */
+                status: "up" | "down";
+            }[];
         };
         Capabilities: {
             google_login?: boolean;

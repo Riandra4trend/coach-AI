@@ -1,0 +1,28 @@
+package messages
+
+const (
+	CurriculumInvalidBlockIdentifier                  = "Invalid block identifier."
+	CurriculumThatBlockIsNotPartOf                    = "That block is not part of this curriculum."
+	CurriculumTrainingIDMustBeTrainingSession         = "training_id must be a training session identifier."
+	CurriculumOutlineIndexMustBeBetween0              = "outline_index must be between 0 and %d for this block."
+	CurriculumTrainingSessionNotFound                 = "Training session not found."
+	CurriculumThatSessionBelongsToDifferentTeam       = "That session belongs to a different team."
+	CurriculumCancelledOrArchivedSessionsCannotBe     = "Cancelled or archived sessions cannot be added to a curriculum. Duplicate the session first."
+	CurriculumThisSessionIsAlreadyPartOf              = "This session is already part of %q (block %q). Unlink it there first."
+	CurriculumThisSessionWasDeliveredAsPart           = "This session was delivered as part of %q (block %q) and stays in its history."
+	CurriculumThisSessionIsOnCalendarAs               = "This session is on the calendar as part of %q (block %q), which is kept as history. Cancel its calendar event to move it to this curriculum."
+	CurriculumInvalidTrainingSessionIdentifier        = "Invalid training session identifier."
+	CurriculumThatSessionIsNotLinkedTo                = "That session is not linked to this block."
+	CurriculumCompletedSessionsStayLinkedAsCurriculum = "Completed sessions stay linked as the curriculum's history."
+	CurriculumListBetween1AndSessionsTo               = "List between 1 and %d sessions to approve."
+	CurriculumNeedsTrainingSessionID                  = "%s needs a training session id."
+	CurriculumNeedsVersionYouReviewed                 = "%s needs the version you reviewed."
+	CurriculumSessionIsNotPartOfThis                  = "Session %d is not part of this curriculum."
+	CurriculumIsOnlyDraftSessionsCanBe                = "%q is %s; only draft sessions can be approved. Reload the curriculum."
+	CurriculumChangedSinceYouReviewedItReload         = "%q changed since you reviewed it. Reload before approving."
+	CurriculumOutlineMustBeItsPositionIn              = "The outline must be its position in the block, starting at 0."
+	CurriculumThatOutlineIsNotPartOf                  = "That outline is not part of this block."
+	CurriculumThisBlockChangedWhileSessionWas         = "This block changed while the session was being drafted. Reload and try again."
+	CurriculumThisOutlineAlreadyHasSessionOpen        = "This outline already has a session: %q. Open it on the Training page, or unlink it to draft another."
+	SessionDraftFailed                                = "The assistant's session did not pass validation (%s). Nothing was saved. Try again."
+)

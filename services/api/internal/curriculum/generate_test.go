@@ -9,6 +9,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/football-coach-ai/api/internal/ai"
+	"github.com/football-coach-ai/api/internal/apperr"
+	"github.com/football-coach-ai/api/internal/messages"
 	"github.com/football-coach-ai/api/internal/rag"
 )
 
@@ -290,25 +292,24 @@ func TestCurriculumPromptCarriesRulesDataAndSources(t *testing.T) {
 }
 
 func TestModelFailureClassification(t *testing.T) {
-	if !errors.Is(modelFailure(ai.ErrUnconfigured), ai.ErrUnconfigured) || !errors.Is(modelFailure(ai.ErrBudget), ai.ErrBudget) {
-		t.Fatal("configuration and budget errors keep their identity")
+	if !terminal(ai.ErrUnconfigured) || !terminal(ai.ErrBudget) || !terminal(errors.New("conn closed")) {
+		t.Fatal("configuration, budget and database errors are not retried")
 	}
-	wrapped := fmt.Errorf("%s: %w", "Gemini is rate limiting this project right now. Try again shortly.", errors.New("googleapi: 429"))
-	var model *modelError
-	if err := modelFailure(wrapped); !errors.As(err, &model) || model.message != "Gemini is rate limiting this project right now. Try again shortly." {
-		t.Fatalf("model failures surface only the friendly text, got %v", err)
+	wrapped := modelError(messages.ModelRateLimited, errors.New("googleapi: 429"))
+	if terminal(wrapped) || terminal(fmt.Errorf("round 1: %w", wrapped)) {
+		t.Fatal("a model failure earns a second attempt")
 	}
-	status, message := errorResponse(modelFailure(wrapped))
-	if status != 502 || strings.Contains(message, "googleapi") {
-		t.Fatalf("expected a 502 without internals, got %d %q", status, message)
+	failure := apperr.From(wrapped)
+	if failure.Status() != 502 || failure.Message != messages.ModelRateLimited || strings.Contains(failure.Message, "googleapi") {
+		t.Fatalf("expected a 502 without internals, got %d %q", failure.Status(), failure.Message)
 	}
-	if status, _ := errorResponse(ai.ErrBudget); status != 429 {
+	if status := apperr.From(ai.ErrBudget).Status(); status != 429 {
 		t.Fatalf("budget maps to 429, got %d", status)
 	}
-	if status, _ := errorResponse(ai.ErrUnconfigured); status != 503 {
+	if status := apperr.From(ai.ErrUnconfigured).Status(); status != 503 {
 		t.Fatalf("unconfigured maps to 503, got %d", status)
 	}
-	truncated := &modelError{message: "x", cause: errors.New("the model returned malformed JSON: unexpected end of JSON input")}
+	truncated := modelError("x", errors.New("the model returned malformed JSON: unexpected end of JSON input"))
 	if !strings.Contains(retryHint(truncated), "too long") {
 		t.Fatal("a cut-off answer is retried with a request for shorter text")
 	}

@@ -2,15 +2,20 @@
 
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import {
-  CalendarDays, ChartColumn, ClipboardList, LayoutDashboard, LibraryBig, MessagesSquare, Moon, PlugZap,
-  Route, Settings, Sun, Trophy, UserRound, Users,
+  CalendarDays, ChartColumn, ClipboardList, LayoutDashboard, LibraryBig, MessagesSquare, PlugZap,
+  Route, Settings, Trophy, UserRound, Users,
 } from "lucide-react";
-import { api, errorMessage } from "../lib/api";
+import { api } from "../lib/api";
+import { authRedirectError } from "../lib/redirect-error";
+import { ROUTE } from "../lib/routes";
 import type { Organization } from "../lib/types";
-import { useSession } from "./session";
+import { AUTH_MESSAGE, SESSION_MESSAGE } from "../messages";
+import { SESSION_STATUS, useSession } from "./session";
+import { ThemeToggle } from "./theme/theme-toggle";
 import { DataForm, ErrorNotice, Loading } from "./ui";
+import { WorkspaceError } from "./workspace-error";
 
 const navigation = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
@@ -31,29 +36,10 @@ const navigation = [
 // rather than as links that lead nowhere.
 const planned = ["Google Classroom"];
 
-function ThemeToggle() {
-  const [theme, setTheme] = useState<"light" | "dark">("light");
-  useEffect(() => {
-    const current = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
-    setTheme(current);
-  }, []);
-  const toggle = () => {
-    const next = theme === "dark" ? "light" : "dark";
-    document.documentElement.dataset.theme = next;
-    window.localStorage.setItem("coach.theme", next);
-    setTheme(next);
-  };
-  return (
-    <button type="button" className="icon-button" onClick={toggle} aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} appearance`}>
-      {theme === "dark" ? <Sun size={18} /> : <Moon size={18} />}
-    </button>
-  );
-}
-
 function SignIn() {
   const { capabilities, refresh } = useSession();
   const params = useSearchParams();
-  const [error, setError] = useState<unknown>(params.get("auth_error"));
+  const [error, setError] = useState<unknown>(() => authRedirectError(params));
   const [pending, setPending] = useState(false);
   return (
     <main className="signin">
@@ -65,11 +51,9 @@ function SignIn() {
         </p>
         <ErrorNotice error={error} />
         {capabilities.google_login ? (
-          <a className="button" href="/auth/google">Sign in with Google</a>
+          <a className="button" href={ROUTE.GOOGLE_SIGN_IN}>Sign in with Google</a>
         ) : (
-          <p className="notice warning">
-            Google sign-in is not configured on this server. Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET, then restart the API.
-          </p>
+          <p className="notice warning">{AUTH_MESSAGE.GOOGLE_NOT_CONFIGURED}</p>
         )}
         {capabilities.dev_auth && (
           <div className="stack">
@@ -100,7 +84,7 @@ function SignIn() {
           </div>
         )}
         {!capabilities.google_login && !capabilities.dev_auth && (
-          <p className="muted">No sign-in method is enabled. Configure Google OAuth on the API to continue.</p>
+          <p className="muted">{AUTH_MESSAGE.NO_SIGN_IN_METHOD}</p>
         )}
       </div>
     </main>
@@ -158,18 +142,10 @@ export function Shell({ children }: { children: ReactNode }) {
   const router = useRouter();
   const [signOutError, setSignOutError] = useState<unknown>(null);
 
-  if (session.status === "loading") return <main className="signin"><Loading label="Checking your session…" /></main>;
-  if (session.status === "anonymous") return <SignIn />;
-  if (session.error) {
-    return (
-      <main className="signin">
-        <div className="card">
-          <h1>The workspace could not be loaded</h1>
-          <p className="notice error">{errorMessage(session.error)}</p>
-          <button className="button" type="button" onClick={session.refresh}>Try again</button>
-        </div>
-      </main>
-    );
+  if (session.status === SESSION_STATUS.LOADING) return <main className="signin"><Loading label={SESSION_MESSAGE.CHECKING} /></main>;
+  if (session.status === SESSION_STATUS.ANONYMOUS) return <SignIn />;
+  if (session.status === SESSION_STATUS.ERROR || session.error) {
+    return <WorkspaceError error={session.error} retrying={session.refreshing} onRetry={session.refresh} />;
   }
   if (!session.organizations.length) return <CreateOrganization />;
 

@@ -2,18 +2,22 @@ package ai
 
 import (
 	"context"
-	"errors"
-	"fmt"
 
 	"github.com/jackc/pgx/v5"
 	"google.golang.org/genai"
 
+	"github.com/football-coach-ai/api/internal/apperr"
 	"github.com/football-coach-ai/api/internal/auth"
+	"github.com/football-coach-ai/api/internal/messages"
 	"github.com/football-coach-ai/api/internal/rag"
 )
 
+// CodeBudgetExhausted marks the organization's daily AI budget, as opposed to the per-client
+// request limiter.
+const CodeBudgetExhausted = "ai_budget_exhausted"
+
 // ErrBudget is returned when the organization has spent its daily AI request budget.
-var ErrBudget = errors.New("This organization has reached its daily AI request budget. It resets at midnight UTC.")
+var ErrBudget = apperr.Coded(apperr.KindRateLimited, CodeBudgetExhausted, messages.AIBudget)
 
 // Assistant gives other domain packages (curriculum, matches, analytics) the same model,
 // budget and retrieval rules the chat uses, without reaching into the chat's internals.
@@ -26,6 +30,8 @@ func (a *Assistant) Available() bool { return a != nil && a.s.gemini.Available()
 
 // Generate checks the organization's daily budget, asks the model for schema-constrained JSON
 // and records the usage. The caller still validates the football rules before storing anything.
+// A model failure comes back as an upstream apperr.Error whose message is safe to show and whose
+// cause keeps the provider's error for the log; ErrUnconfigured and ErrBudget keep their identity.
 func (a *Assistant) Generate(ctx context.Context, p auth.Principal, system, prompt string, schema *genai.Schema, out any) error {
 	if !a.Available() {
 		return ErrUnconfigured
@@ -34,10 +40,6 @@ func (a *Assistant) Generate(ctx context.Context, p auth.Principal, system, prom
 	if err := a.s.store.WithIdentity(scoped, p.OrganizationID, p.UserID, func(tx pgx.Tx) error {
 		return a.s.checkBudget(scoped, tx)
 	}); err != nil {
-		var api *apiError
-		if errors.As(err, &api) && api.status == 429 {
-			return ErrBudget
-		}
 		return err
 	}
 	usage, err := a.s.gemini.GenerateJSON(ctx, system, prompt, schema, out)
@@ -45,7 +47,7 @@ func (a *Assistant) Generate(ctx context.Context, p auth.Principal, system, prom
 		a.s.recordUsage(ctx, p, []Usage{usage})
 	}
 	if err != nil {
-		return fmt.Errorf("%s: %w", friendlyModelError(err), err)
+		return modelFailure(err)
 	}
 	return nil
 }

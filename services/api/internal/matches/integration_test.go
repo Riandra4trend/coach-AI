@@ -17,8 +17,10 @@ import (
 	"google.golang.org/genai"
 
 	"github.com/football-coach-ai/api/internal/ai"
+	"github.com/football-coach-ai/api/internal/apperr"
 	"github.com/football-coach-ai/api/internal/auth"
 	"github.com/football-coach-ai/api/internal/config"
+	"github.com/football-coach-ai/api/internal/messages"
 	"github.com/football-coach-ai/api/internal/rag"
 	"github.com/football-coach-ai/api/internal/store"
 )
@@ -350,11 +352,12 @@ func TestAuthorizationAndTenancy(t *testing.T) {
 	w.expect(w.call(w.helper, "POST", path+"/events", map[string]any{"minute": 1, "event_type": "GOAL"}), 403, "")
 	w.expect(w.call(w.helper, "GET", "/observations?team_id="+w.teamA2, nil), 403, "")
 
-	// Read-only staff cannot write; players and parents have no match access at all.
-	w.expect(w.call(w.manager, "POST", "/matches", map[string]any{"team_id": w.teamA1, "opponent": "X", "starts_at": kickoff(1)}), 403, "match:write")
-	w.expect(w.call(w.manager, "POST", "/matches/"+match.ID+"/review", nil), 403, "match:write")
+	// Read-only staff cannot write; players and parents have no match access at all. The answer
+	// names no permission key: that detail is logged for the operator.
+	w.expect(w.call(w.manager, "POST", "/matches", map[string]any{"team_id": w.teamA1, "opponent": "X", "starts_at": kickoff(1)}), 403, "permission")
+	w.expect(w.call(w.manager, "POST", "/matches/"+match.ID+"/review", nil), 403, "permission")
 	parent := auth.Principal{UserID: w.manager.UserID, OrganizationID: w.orgA, Role: "PARENT"}
-	w.expect(w.call(parent, "GET", "/matches?team_id="+w.teamA1, nil), 403, "team:read")
+	w.expect(w.call(parent, "GET", "/matches?team_id="+w.teamA1, nil), 403, "permission")
 
 	// Another organization sees nothing: row-level security hides the row, the team check fails.
 	w.expect(w.call(w.ownerB, "GET", path, nil), 404, "")
@@ -435,8 +438,8 @@ func TestMatchReview(t *testing.T) {
 		"status": "COMPLETED", "score_for": 5, "score_against": 0})
 	_ = other
 
-	// No key configured: an actionable 503, not a fake review.
-	w.expect(w.call(w.coach, "POST", path+"/review", nil), 503, "GEMINI_API_KEY")
+	// No key configured: an actionable 503, not a fake review, and no setting names for the coach.
+	w.expect(w.call(w.coach, "POST", path+"/review", nil), 503, "not configured")
 	w.svc.model = (*ai.Assistant)(nil)
 	w.expect(w.call(w.coach, "POST", path+"/review", nil), 503, "not configured")
 
@@ -524,8 +527,9 @@ func TestMatchReview(t *testing.T) {
 	// Failures map to actionable statuses.
 	fake.answers = append(fake.answers, func(any) error { return ai.ErrBudget })
 	w.expect(w.call(w.coach, "POST", path+"/review", nil), 429, "daily AI request budget")
+	// The assistant returns a model failure as an upstream error carrying the coach's sentence.
 	fake.answers = append(fake.answers, func(any) error {
-		return errors.New("The assistant took too long to answer. Try again, or ask a narrower question.: context deadline exceeded")
+		return apperr.Wrap(apperr.KindUpstream, messages.ModelTimeout, context.DeadlineExceeded)
 	})
 	w.expect(w.call(w.coach, "POST", path+"/review", nil), 502, "took too long")
 	invalid := answer(`{"summary":" ","strengths":[],"patterns":[],"development_areas":[],"recommended_training_focus":[],"data_gaps":[],"source_ids":[]}`)

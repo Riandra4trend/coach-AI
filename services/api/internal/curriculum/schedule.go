@@ -12,9 +12,11 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/football-coach-ai/api/internal/apperr"
 	"github.com/football-coach-ai/api/internal/auth"
 	"github.com/football-coach-ai/api/internal/calendar"
 	"github.com/football-coach-ai/api/internal/httpx"
+	"github.com/football-coach-ai/api/internal/messages"
 )
 
 const (
@@ -173,7 +175,7 @@ func facilityExists(ctx context.Context, tx pgx.Tx, orgID, id string) error {
 		return err
 	}
 	if !exists {
-		return fail(404, "Facility not found.")
+		return fail(404, messages.CurriculumFacilityNotFound)
 	}
 	return nil
 }
@@ -185,13 +187,13 @@ func (in *previewInput) clean() (clock, map[time.Time]bool, error) {
 	}
 	in.FacilityID = strings.TrimSpace(in.FacilityID)
 	if in.FacilityID != "" && !auth.ValidID(in.FacilityID) {
-		return clock{}, nil, fail(400, "facility_id must be a facility identifier.")
+		return clock{}, nil, fail(400, messages.CurriculumFacilityIDMustBeFacilityIdentifier)
 	}
 	if in.Location, err = text(in.Location, 1000, "Location", false); err != nil {
 		return clock{}, nil, err
 	}
 	if len(in.SkipDates) > maxSkipDates {
-		return clock{}, nil, fail(400, "List at most 366 dates to skip.")
+		return clock{}, nil, fail(400, messages.CurriculumListAtMost366DatesTo)
 	}
 	skips := map[time.Time]bool{}
 	for _, raw := range in.SkipDates {
@@ -211,7 +213,7 @@ func (s *Service) previewSchedule(w http.ResponseWriter, r *http.Request) {
 	}
 	start, skips, err := in.clean()
 	if err != nil {
-		respond(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	var preview Preview
@@ -222,7 +224,7 @@ func (s *Service) previewSchedule(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if c.Status != statusDraft && c.Status != statusActive {
-			return fail(409, "Completed and archived curricula cannot be scheduled.")
+			return fail(409, messages.CurriculumCompletedAndArchivedCurriculaCannotBe)
 		}
 		if in.FacilityID != "" {
 			if err := facilityExists(ctx, tx, c.OrganizationID, in.FacilityID); err != nil {
@@ -235,7 +237,7 @@ func (s *Service) previewSchedule(w http.ResponseWriter, r *http.Request) {
 		}
 		days := trainingWeekdays(data.trainingDays)
 		if len(days) == 0 {
-			return fail(409, "Set this team's training days on the Teams page before scheduling a curriculum.")
+			return fail(409, messages.CurriculumSetThisTeamSTrainingDays)
 		}
 		teamEvents, err := loadEvents(ctx, tx, c, "", data.from, data.to)
 		if err != nil {
@@ -306,38 +308,38 @@ type confirmInput struct {
 // clean checks each slot on its own; confirmation re-checks everything against the database.
 func (in *confirmInput) clean() error {
 	if in.Version < 1 {
-		return fail(400, "Include the curriculum version shown in the preview.")
+		return fail(400, messages.CurriculumIncludeCurriculumVersionShownInPreview)
 	}
 	if len(in.Slots) == 0 || len(in.Slots) > maxSlots {
-		return fail(400, fmt.Sprintf("Send between 1 and %d slots to schedule.", maxSlots))
+		return fail(400, fmt.Sprintf(messages.CurriculumSendBetween1AndSlotsTo, maxSlots))
 	}
 	seen := map[string]bool{}
 	for index := range in.Slots {
 		slot := &in.Slots[index]
 		label := fmt.Sprintf("Slot %d", index+1)
 		if !auth.ValidID(slot.TrainingID) {
-			return fail(400, label+" needs a training_id.")
+			return fail(400, fmt.Sprintf(messages.CurriculumNeedsTrainingID, label))
 		}
 		if seen[slot.TrainingID] {
-			return fail(400, label+" repeats a session that is already in this request.")
+			return fail(400, fmt.Sprintf(messages.CurriculumRepeatsSessionThatIsAlreadyIn, label))
 		}
 		seen[slot.TrainingID] = true
 		var err error
 		if slot.starts, err = time.Parse(time.RFC3339, slot.StartsAt); err != nil {
-			return fail(400, label+" starts_at must be RFC3339 with an explicit offset.")
+			return fail(400, fmt.Sprintf(messages.CurriculumStartsAtMustBeRFC3339With, label))
 		}
 		if slot.ends, err = time.Parse(time.RFC3339, slot.EndsAt); err != nil {
-			return fail(400, label+" ends_at must be RFC3339 with an explicit offset.")
+			return fail(400, fmt.Sprintf(messages.CurriculumEndsAtMustBeRFC3339With, label))
 		}
 		if !slot.ends.After(slot.starts) {
-			return fail(400, label+" must end after it starts.")
+			return fail(400, fmt.Sprintf(messages.CurriculumMustEndAfterItStarts, label))
 		}
 		if slot.ends.Sub(slot.starts) > maxSlotMinutes*time.Minute {
-			return fail(400, label+" can last at most five hours.")
+			return fail(400, fmt.Sprintf(messages.CurriculumCanLastAtMostFiveHours, label))
 		}
 		slot.FacilityID = strings.TrimSpace(slot.FacilityID)
 		if slot.FacilityID != "" && !auth.ValidID(slot.FacilityID) {
-			return fail(400, label+" facility_id must be a facility identifier.")
+			return fail(400, fmt.Sprintf(messages.CurriculumFacilityIDMustBeFacilityIdentifier2, label))
 		}
 		if slot.Location, err = text(slot.Location, 1000, label+" location", false); err != nil {
 			return err
@@ -373,7 +375,7 @@ func (s *Service) confirmSchedule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := in.clean(); err != nil {
-		respond(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	p := auth.Current(r.Context())
@@ -386,10 +388,10 @@ func (s *Service) confirmSchedule(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if c.Version != in.Version {
-			return fail(409, "This curriculum changed since the preview. Reload the preview before confirming.")
+			return fail(409, messages.CurriculumThisCurriculumChangedSincePreviewReload)
 		}
 		if c.Status != statusActive {
-			return fail(409, "Approve this curriculum before scheduling it.")
+			return fail(409, messages.CurriculumApproveThisCurriculumBeforeSchedulingIt)
 		}
 		data, err := s.loadScheduleData(ctx, tx, c)
 		if err != nil {
@@ -406,7 +408,7 @@ func (s *Service) confirmSchedule(w http.ResponseWriter, r *http.Request) {
 			slot := &in.Slots[index]
 			entry, ok := linked[slot.TrainingID]
 			if !ok {
-				return fail(400, fmt.Sprintf("Slot %d is not a session of this curriculum.", index+1))
+				return fail(400, fmt.Sprintf(messages.CurriculumSlotIsNotSessionOfThis, index+1))
 			}
 			title, block := entry.session.Title, entry.block
 			day := dateOf(slot.starts, data.location)
@@ -414,28 +416,28 @@ func (s *Service) confirmSchedule(w http.ResponseWriter, r *http.Request) {
 			switch entry.session.Status {
 			case "APPROVED":
 			case "SCHEDULED":
-				return fail(409, fmt.Sprintf("%q is already scheduled. Cancel its calendar event to move it.", title))
+				return fail(409, fmt.Sprintf(messages.CurriculumIsAlreadyScheduledCancelItsCalendar, title))
 			case "DRAFT":
-				return fail(409, fmt.Sprintf("%q is not approved yet. Approve it on the Training page first.", title))
+				return fail(409, fmt.Sprintf(messages.CurriculumIsNotApprovedYetApproveIt, title))
 			default:
-				return fail(409, fmt.Sprintf("%q is %s and cannot be scheduled.", title, strings.ToLower(entry.session.Status)))
+				return fail(409, fmt.Sprintf(messages.CurriculumIsAndCannotBeScheduled, title, strings.ToLower(entry.session.Status)))
 			}
 			if day.Before(block.Start) || day.After(block.End) {
-				return fail(409, fmt.Sprintf("%q belongs to block %d, which runs %s to %s. Choose a day inside the block.",
+				return fail(409, fmt.Sprintf(messages.CurriculumBelongsToBlockWhichRunsTo,
 					title, block.Sequence, humanDate(block.Start), humanDate(block.End)))
 			}
 			if !slot.starts.After(now) {
-				return fail(400, fmt.Sprintf("%q on %s would start in the past.", title, when))
+				return fail(400, fmt.Sprintf(messages.CurriculumOnWouldStartInPast, title, when))
 			}
 			if fixtures := data.matchDays[day]; len(fixtures) > 0 {
-				return fail(409, fmt.Sprintf("%q falls on a match day (%s: %s). Choose another day.", title, humanDate(day), strings.Join(fixtures, "; ")))
+				return fail(409, fmt.Sprintf(messages.CurriculumFallsOnMatchDayChooseAnother, title, humanDate(day), strings.Join(fixtures, "; ")))
 			}
 			if loadNote := loadWarnings(planRequest{MatchDays: data.matchDays}, day, entry.session.Load); len(loadNote) > 0 {
 				warnings = append(warnings, fmt.Sprintf("%q: %s", title, loadNote[0]))
 			}
 		}
 		if first, second, clash := firstOverlap(in.Slots); clash {
-			return fail(409, fmt.Sprintf("%q and %q overlap each other. Give them different times.",
+			return fail(409, fmt.Sprintf(messages.CurriculumAndOverlapEachOtherGiveThem,
 				linked[in.Slots[first].TrainingID].session.Title, linked[in.Slots[second].TrainingID].session.Title))
 		}
 		for _, slot := range in.Slots {
@@ -451,11 +453,12 @@ func (s *Service) confirmSchedule(w http.ResponseWriter, r *http.Request) {
 				Description: fmt.Sprintf("Curriculum %q, block %d: %s", c.Title, entry.block.Sequence, entry.block.Title),
 			})
 			if err != nil {
-				status, message := calendar.ErrorStatus(err)
-				if status >= 500 {
+				// The same mapping the calendar endpoint answers with, so a conflict reads the same here.
+				failure := apperr.From(err)
+				if failure.Status() >= http.StatusInternalServerError || failure.Kind == apperr.KindCanceled {
 					return err
 				}
-				return fail(status, fmt.Sprintf("Could not schedule %q on %s: %s.", entry.session.Title, when, strings.TrimSuffix(message, ".")))
+				return fail(failure.Status(), fmt.Sprintf(messages.CurriculumCouldNotScheduleOn, entry.session.Title, when, strings.TrimSuffix(failure.Message, ".")))
 			}
 			events = append(events, event)
 		}
@@ -491,7 +494,7 @@ func checkSlotFree(ctx context.Context, tx pgx.Tx, c Curriculum, slot confirmSlo
 		return err
 	}
 	if !ownTeam {
-		return fail(409, fmt.Sprintf("%q on %s: the facility is already booked by another team at that time.", title, when))
+		return fail(409, fmt.Sprintf(messages.CurriculumOnFacilityIsAlreadyBookedBy, title, when))
 	}
-	return fail(409, fmt.Sprintf("%q on %s overlaps %q (%s) on the team's calendar.", title, when, other, kind))
+	return fail(409, fmt.Sprintf(messages.CurriculumOnOverlapsOnTeamSCalendar, title, when, other, kind))
 }

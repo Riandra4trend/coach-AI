@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log/slog"
+	"fmt"
 	"net/http"
 	"net/mail"
 	"strings"
@@ -12,11 +12,12 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/football-coach-ai/api/internal/apperr"
 	"github.com/football-coach-ai/api/internal/auth"
 	"github.com/football-coach-ai/api/internal/config"
 	"github.com/football-coach-ai/api/internal/httpx"
+	"github.com/football-coach-ai/api/internal/messages"
 	"github.com/football-coach-ai/api/internal/store"
 )
 
@@ -64,47 +65,16 @@ func (s *Service) Routes(r chi.Router) {
 	r.Post("/notifications/{notification}/read", s.readNotification)
 }
 
-type apiError struct {
-	status  int
-	message string
-}
-
-func (e *apiError) Error() string { return e.message }
+// fail is an error with the status and message the coach should see. Everything else (database
+// errors, forbidden teams, timeouts) is mapped once, and 5xx logged with its cause, by httpx.Fail.
 func fail(status int, message string) error {
-	return &apiError{status, message}
-}
-
-func respond(w http.ResponseWriter, r *http.Request, err error) {
-	status, message := 500, "The request could not be completed; please retry."
-	var api *apiError
-	var pg *pgconn.PgError
-	switch {
-	case errors.As(err, &api):
-		status, message = api.status, api.message
-	case errors.Is(err, auth.ErrForbidden):
-		status, message = 403, "You do not have access to this team."
-	case errors.Is(err, pgx.ErrNoRows):
-		status, message = 404, "Resource not found."
-	case errors.As(err, &pg):
-		switch pg.Code {
-		case "23505":
-			status, message = 409, "That record already exists."
-		case "23503":
-			status, message = 400, "A referenced record is unavailable in this organization."
-		case "23514", "22P02", "22007", "22008":
-			status, message = 400, "One or more values are outside the permitted range."
-		}
-	}
-	if status >= 500 {
-		slog.ErrorContext(r.Context(), "core request failed", "path", r.URL.Path, "error", err.Error())
-	}
-	httpx.Error(w, status, message)
+	return apperr.FromStatus(status, message)
 }
 
 func (s *Service) run(w http.ResponseWriter, r *http.Request, fn func(tx pgx.Tx) error) bool {
 	p := auth.Current(r.Context())
 	if err := s.store.WithIdentity(r.Context(), p.OrganizationID, p.UserID, fn); err != nil {
-		respond(w, r, err)
+		httpx.Fail(w, r, err)
 		return false
 	}
 	return true
@@ -132,7 +102,7 @@ func text(value string, max int) string {
 func required(value string, min, max int, field string) (string, error) {
 	value = strings.TrimSpace(value)
 	if len(value) < min || len(value) > max {
-		return "", fail(400, field+" is required and must be at most "+itoa(max)+" characters.")
+		return "", fail(400, fmt.Sprintf(messages.CoreIsRequiredAndMustBeAt, field, itoa(max)))
 	}
 	return value, nil
 }
@@ -202,20 +172,20 @@ func (in *teamInput) clean() error {
 	in.Level, in.Season, in.Formation = text(in.Level, 60), text(in.Season, 40), text(in.Formation, 40)
 	in.Philosophy = text(in.Philosophy, 4000)
 	if in.AcademyID != "" && !auth.ValidID(in.AcademyID) {
-		return fail(400, "academy_id must be a valid identifier.")
+		return fail(400, messages.CoreAcademyIDMustBeValidIdentifier)
 	}
 	if in.DurationMinutes == 0 {
 		in.DurationMinutes = 75
 	}
 	if in.DurationMinutes < 20 || in.DurationMinutes > 300 {
-		return fail(400, "Typical session duration must be between 20 and 300 minutes.")
+		return fail(400, messages.CoreTypicalSessionDurationMustBeBetween)
 	}
 	seen := map[string]bool{}
 	days := make([]string, 0, len(in.TrainingDays))
 	for _, day := range in.TrainingDays {
 		day = strings.ToUpper(strings.TrimSpace(day))
 		if !weekdays[day] {
-			return fail(400, "Training days must be weekday names such as TUESDAY.")
+			return fail(400, messages.CoreTrainingDaysMustBeWeekdayNames)
 		}
 		if !seen[day] {
 			seen[day] = true
@@ -256,7 +226,7 @@ func (s *Service) createTeam(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := in.clean(); err != nil {
-		respond(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	p := auth.Current(r.Context())
@@ -304,7 +274,7 @@ func (s *Service) updateTeam(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := in.clean(); err != nil {
-		respond(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	id := chi.URLParam(r, "team")
@@ -381,21 +351,21 @@ func (in *playerInput) clean() error {
 		in.DominantFoot = "RIGHT"
 	}
 	if in.DominantFoot != "LEFT" && in.DominantFoot != "RIGHT" && in.DominantFoot != "BOTH" {
-		return fail(400, "Dominant foot must be LEFT, RIGHT or BOTH.")
+		return fail(400, messages.CoreDominantFootMustBeLeftRight)
 	}
 	if in.Status == "" {
 		in.Status = "AVAILABLE"
 	}
 	if !playerStatuses[in.Status] {
-		return fail(400, "Player status must be AVAILABLE, INJURED, UNAVAILABLE, REHABILITATION or INACTIVE.")
+		return fail(400, messages.CorePlayerStatusMustBeAvailableInjured)
 	}
 	if in.ShirtNumber != nil && (*in.ShirtNumber < 0 || *in.ShirtNumber > 999) {
-		return fail(400, "Shirt number must be between 0 and 999.")
+		return fail(400, messages.CoreShirtNumberMustBeBetween0)
 	}
 	if in.DateOfBirth != "" {
 		born, err := time.Parse("2006-01-02", in.DateOfBirth)
 		if err != nil || born.After(time.Now()) || born.Year() < 1900 {
-			return fail(400, "Date of birth must be a past date formatted YYYY-MM-DD.")
+			return fail(400, messages.CoreDateOfBirthMustBePast)
 		}
 	}
 	return nil
@@ -434,7 +404,7 @@ func (s *Service) createPlayer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := in.clean(); err != nil {
-		respond(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	teamID := chi.URLParam(r, "team")
@@ -462,7 +432,7 @@ func (s *Service) createPlayer(w http.ResponseWriter, r *http.Request) {
 func (s *Service) loadPlayer(ctx context.Context, tx pgx.Tx, id string) (Player, error) {
 	p := auth.Current(ctx)
 	if !auth.ValidID(id) {
-		return Player{}, fail(400, "Invalid player identifier.")
+		return Player{}, fail(400, messages.CoreInvalidPlayerIdentifier)
 	}
 	player, err := scanPlayer(tx.QueryRow(ctx, `SELECT `+playerColumns+` FROM players WHERE organization_id=$1 AND id=$2`, p.OrganizationID, id))
 	if err != nil {
@@ -488,7 +458,7 @@ func (s *Service) updatePlayer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := in.clean(); err != nil {
-		respond(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	id := chi.URLParam(r, "player")
@@ -559,18 +529,18 @@ func (s *Service) createEquipment(w http.ResponseWriter, r *http.Request) {
 	}
 	name, err := required(in.Name, 1, 80, "Equipment name")
 	if err != nil {
-		respond(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	if in.Quantity < 0 || in.Quantity > 100000 {
-		respond(w, r, fail(400, "Quantity must be between 0 and 100000."))
+		httpx.Fail(w, r, fail(400, messages.CoreQuantityMustBeBetween0And))
 		return
 	}
 	if in.Condition == "" {
 		in.Condition = "GOOD"
 	}
 	if in.Condition != "GOOD" && in.Condition != "FAIR" && in.Condition != "BROKEN" {
-		respond(w, r, fail(400, "Condition must be GOOD, FAIR or BROKEN."))
+		httpx.Fail(w, r, fail(400, messages.CoreConditionMustBeGoodFairOr))
 		return
 	}
 	p := auth.Current(r.Context())
@@ -624,14 +594,14 @@ func (s *Service) createFacility(w http.ResponseWriter, r *http.Request) {
 	}
 	name, err := required(in.Name, 1, 120, "Facility name")
 	if err != nil {
-		respond(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	if in.Capacity == 0 {
 		in.Capacity = 1
 	}
 	if in.Capacity < 1 || in.Capacity > 100 {
-		respond(w, r, fail(400, "Capacity must be between 1 and 100 simultaneous sessions."))
+		httpx.Fail(w, r, fail(400, messages.CoreCapacityMustBeBetween1And))
 		return
 	}
 	p := auth.Current(r.Context())
@@ -683,7 +653,7 @@ func (s *Service) createAcademy(w http.ResponseWriter, r *http.Request) {
 	}
 	name, err := required(in.Name, 1, 160, "Academy name")
 	if err != nil {
-		respond(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	p := auth.Current(r.Context())
@@ -717,16 +687,16 @@ type membershipInput struct {
 
 func (in *membershipInput) clean() error {
 	if !auth.KnownRole(in.Role) {
-		return fail(400, "Role must be one of the supported organization roles.")
+		return fail(400, messages.CoreRoleMustBeOneOfSupported)
 	}
 	for _, permission := range in.Permissions {
 		if !auth.KnownPermission(permission) {
-			return fail(400, "Unknown permission: "+permission)
+			return fail(400, fmt.Sprintf(messages.CoreUnknownPermission, permission))
 		}
 	}
 	for _, team := range in.TeamIDs {
 		if !auth.ValidID(team) {
-			return fail(400, "Team assignments must be valid team identifiers.")
+			return fail(400, messages.CoreTeamAssignmentsMustBeValidTeam)
 		}
 	}
 	if in.Permissions == nil {
@@ -782,12 +752,12 @@ func (s *Service) createMembership(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := in.clean(); err != nil {
-		respond(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	address, err := mail.ParseAddress(strings.ToLower(strings.TrimSpace(in.Email)))
 	if err != nil {
-		respond(w, r, fail(400, "Provide the email address of an account that has already signed in."))
+		httpx.Fail(w, r, fail(400, messages.CoreProvideEmailAddressOfAccountThat))
 		return
 	}
 	p := auth.Current(r.Context())
@@ -796,7 +766,7 @@ func (s *Service) createMembership(w http.ResponseWriter, r *http.Request) {
 		var userID, name string
 		err := tx.QueryRow(r.Context(), `SELECT id::text,name FROM users WHERE lower(email)=$1 ORDER BY created_at LIMIT 1`, address.Address).Scan(&userID, &name)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return fail(404, "No account with that email has signed in yet. Ask them to sign in once, then add them.")
+			return fail(404, messages.CoreNoAccountWithThatEmailHas)
 		}
 		if err != nil {
 			return err
@@ -822,13 +792,13 @@ func (s *Service) updateMembership(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := in.clean(); err != nil {
-		respond(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	userID := chi.URLParam(r, "user")
 	p := auth.Current(r.Context())
 	if !auth.ValidID(userID) {
-		respond(w, r, fail(400, "Invalid member identifier."))
+		httpx.Fail(w, r, fail(400, messages.CoreInvalidMemberIdentifier))
 		return
 	}
 	if s.run(w, r, func(tx pgx.Tx) error {
@@ -841,7 +811,7 @@ func (s *Service) updateMembership(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if tag.RowsAffected() == 0 {
-			return fail(404, "That member is not part of this organization.")
+			return fail(404, messages.CoreThatMemberIsNotPartOf)
 		}
 		if err = s.saveAssignments(r.Context(), tx, p.OrganizationID, userID, in.TeamIDs); err != nil {
 			return err
@@ -867,7 +837,7 @@ func (s *Service) protectLastOwner(ctx context.Context, tx pgx.Tx, userID, newRo
 		return err
 	}
 	if isOwner && owners <= 1 {
-		return fail(409, "Promote another owner before changing or removing the last owner.")
+		return fail(409, messages.CorePromoteAnotherOwnerBeforeChangingOr)
 	}
 	return nil
 }
@@ -876,7 +846,7 @@ func (s *Service) deleteMembership(w http.ResponseWriter, r *http.Request) {
 	userID := chi.URLParam(r, "user")
 	p := auth.Current(r.Context())
 	if !auth.ValidID(userID) {
-		respond(w, r, fail(400, "Invalid member identifier."))
+		httpx.Fail(w, r, fail(400, messages.CoreInvalidMemberIdentifier))
 		return
 	}
 	if s.run(w, r, func(tx pgx.Tx) error {
@@ -891,7 +861,7 @@ func (s *Service) deleteMembership(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if tag.RowsAffected() == 0 {
-			return fail(404, "That member is not part of this organization.")
+			return fail(404, messages.CoreThatMemberIsNotPartOf)
 		}
 		return audit(r.Context(), tx, "membership.removed", "membership", userID, map[string]any{})
 	}) {
@@ -937,7 +907,7 @@ func (s *Service) readNotification(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "notification")
 	p := auth.Current(r.Context())
 	if !auth.ValidID(id) {
-		respond(w, r, fail(400, "Invalid notification identifier."))
+		httpx.Fail(w, r, fail(400, messages.CoreInvalidNotificationIdentifier))
 		return
 	}
 	if s.run(w, r, func(tx pgx.Tx) error {

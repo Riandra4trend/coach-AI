@@ -3,12 +3,15 @@ package auth
 import (
 	"context"
 	"crypto/subtle"
-	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
 
+	"github.com/football-coach-ai/api/internal/apperr"
 	"github.com/football-coach-ai/api/internal/httpx"
+	"github.com/football-coach-ai/api/internal/logx"
+	"github.com/football-coach-ai/api/internal/messages"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -22,15 +25,16 @@ type Principal struct {
 type principalKey struct{}
 type csrfKey struct{}
 
+// WithPrincipal also names the organization and user on every log line written for the request.
 func WithPrincipal(ctx context.Context, p Principal) context.Context {
-	return context.WithValue(ctx, principalKey{}, p)
+	return context.WithValue(logx.WithIdentity(ctx, p.OrganizationID, p.UserID), principalKey{}, p)
 }
 func Current(ctx context.Context) Principal {
 	p, _ := ctx.Value(principalKey{}).(Principal)
 	return p
 }
 
-var ErrForbidden = errors.New("you do not have access to this team")
+var ErrForbidden = apperr.Coded(apperr.KindForbidden, CodeTeamForbidden, messages.TeamForbidden)
 
 var rolePermissions = map[string][]string{
 	"OWNER":              {"team:read", "team:write", "training:write", "training:approve", "calendar:write", "knowledge:write", "ai:use", "membership:write", "academy:write", "equipment:write", "match:write"},
@@ -71,7 +75,9 @@ func Require(permission string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !HasPermission(Current(r.Context()), permission) {
-				httpx.Error(w, http.StatusForbidden, "permission denied: "+permission)
+				// The permission key is for the operator's log, not the coach's screen.
+				httpx.Fail(w, r, apperr.WrapCoded(apperr.KindForbidden, CodePermissionDenied, messages.PermissionDenied,
+					fmt.Errorf("missing permission %s", permission)))
 				return
 			}
 			next.ServeHTTP(w, r)

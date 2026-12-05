@@ -9,6 +9,7 @@ import {
   formatDay, formatInstant, formatNumber, formatPct, items, playerName, resultWord, titleCase,
   type Assessment, type DevelopmentGoal, type PlayerDetail, type PlayerMatch,
 } from "../../../../lib/analytics";
+import { NOT_SET } from "../../../../lib/format";
 import { useWorkspace } from "../../../../components/session";
 import { Loading, PageHeading } from "../../../../components/ui";
 import { AccessError } from "../../../../components/analytics/data";
@@ -25,7 +26,7 @@ const domains: { key: keyof Pick<Assessment, "technical" | "tactical" | "physica
 ];
 
 function plural(count: number, one: string, many = `${one}s`): string { return `${count} ${count === 1 ? one : many}`; }
-function cell(value: number | null, digits = 1, suffix = ""): string { return value === null ? "—" : `${formatNumber(value, digits)}${suffix}`; }
+function cell(value: number | null, digits = 1, suffix = ""): string { return value === null ? NOT_SET : `${formatNumber(value, digits)}${suffix}`; }
 function matchName(match: PlayerMatch): string { return `${formatDay(match.date)} vs ${match.opponent || "opponent not named"}`; }
 
 /** Assessment domains are stored as free JSON; show scalar entries as "key: value" and anything else compactly. */

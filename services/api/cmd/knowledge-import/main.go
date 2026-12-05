@@ -155,7 +155,8 @@ func execute(ctx context.Context, o options, output io.Writer) (int, error) {
 			return 0, err
 		}
 		if files == nil {
-			return 0, storage.ErrUnavailable
+			// The operator running this command is the one who can fix it, so name the settings.
+			return 0, fmt.Errorf("%w (set S3_ENDPOINT, S3_ACCESS_KEY, S3_SECRET_KEY and S3_BUCKET)", storage.ErrUnavailable)
 		}
 		im.files = files
 		// Insert-only River client, as in the API: the worker process runs the jobs.

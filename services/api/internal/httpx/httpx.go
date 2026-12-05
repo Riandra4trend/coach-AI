@@ -6,6 +6,9 @@ import (
 	"io"
 	"net/http"
 	"time"
+
+	"github.com/football-coach-ai/api/internal/apperr"
+	"github.com/football-coach-ai/api/internal/messages"
 )
 
 func JSON(w http.ResponseWriter, status int, value any) {
@@ -14,19 +17,19 @@ func JSON(w http.ResponseWriter, status int, value any) {
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(value)
 }
-func Error(w http.ResponseWriter, status int, message string) {
-	JSON(w, status, map[string]string{"error": message})
-}
+
+// Decode reads exactly one JSON value. A malformed body is answered here with a message that
+// names the problem (and the field, when there is one) without echoing the decoder's internals.
 func Decode(w http.ResponseWriter, r *http.Request, value any) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	d := json.NewDecoder(r.Body)
 	d.DisallowUnknownFields()
 	if err := d.Decode(value); err != nil {
-		Error(w, 400, "Invalid JSON request: "+err.Error())
+		Fail(w, r, DecodeError(err))
 		return false
 	}
 	if err := d.Decode(new(any)); err != io.EOF {
-		Error(w, 400, "Request must contain a single JSON value")
+		Fail(w, r, apperr.WrapCoded(apperr.KindValidation, CodeInvalidJSON, messages.BodyMultipleValues, err))
 		return false
 	}
 	return true

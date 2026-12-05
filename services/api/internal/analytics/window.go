@@ -2,6 +2,7 @@ package analytics
 
 import (
 	"fmt"
+	"github.com/football-coach-ai/api/internal/messages"
 	"strings"
 	"time"
 	_ "time/tzdata"
@@ -53,11 +54,11 @@ func parseWindow(fromRaw, toRaw string, now time.Time, loc *time.Location) (Wind
 		}
 	}
 	if from.After(to) {
-		return Window{}, fail(400, "from must be on or before to.")
+		return Window{}, fail(400, messages.AnalyticsFromMustBeOnOrBefore)
 	}
 	days := daysBetween(from, to) + 1
 	if days > maxWindowDays {
-		return Window{}, fail(400, fmt.Sprintf("The date range can span at most %d days; narrow from or to.", maxWindowDays))
+		return Window{}, fail(400, fmt.Sprintf(messages.AnalyticsDateRangeCanSpanAtMost, maxWindowDays))
 	}
 	return newWindow(from, to, loc), nil
 }
@@ -87,7 +88,7 @@ func newWindow(from, to time.Time, loc *time.Location) Window {
 func parseDate(raw, field string, loc *time.Location) (time.Time, error) {
 	value, err := time.ParseInLocation(time.DateOnly, raw, loc)
 	if err != nil || value.Year() < 2000 || value.Year() > 2100 {
-		return time.Time{}, fail(400, field+" must be a date formatted YYYY-MM-DD between 2000 and 2100.")
+		return time.Time{}, fail(400, fmt.Sprintf(messages.AnalyticsMustBeDateFormattedYyyyMm, field))
 	}
 	return value, nil
 }

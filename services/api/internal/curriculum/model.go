@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/football-coach-ai/api/internal/auth"
+	"github.com/football-coach-ai/api/internal/messages"
 	"github.com/football-coach-ai/api/internal/rag"
 )
 
@@ -172,7 +173,7 @@ func decodeOutlines(raw []byte) []Outline {
 func loadCurriculum(ctx context.Context, tx pgx.Tx, id string, lock bool) (Curriculum, error) {
 	p := auth.Current(ctx)
 	if !auth.ValidID(id) {
-		return Curriculum{}, fail(400, "Invalid curriculum identifier.")
+		return Curriculum{}, fail(400, messages.CurriculumInvalidCurriculumIdentifier)
 	}
 	query := `SELECT ` + curriculumColumns + ` FROM curricula c WHERE c.organization_id=$1 AND c.id=$2`
 	if lock {
@@ -188,7 +189,7 @@ func loadCurriculum(ctx context.Context, tx pgx.Tx, id string, lock bool) (Curri
 // editable refuses changes to finished plans, which are kept as the team's history.
 func editable(c Curriculum) error {
 	if c.Status == statusCompleted || c.Status == statusArchived {
-		return fail(409, "Completed and archived curricula are kept as history. Create a new curriculum to plan further.")
+		return fail(409, messages.CurriculumCompletedAndArchivedCurriculaAreKept)
 	}
 	return nil
 }
@@ -306,7 +307,7 @@ func loadDetail(ctx context.Context, tx pgx.Tx, c Curriculum) (Detail, error) {
 func parseDate(value, field string) (time.Time, error) {
 	parsed, err := time.Parse(dateLayout, strings.TrimSpace(value))
 	if err != nil {
-		return time.Time{}, fail(400, field+" must be a date written as YYYY-MM-DD.")
+		return time.Time{}, fail(400, fmt.Sprintf(messages.CurriculumMustBeDateWrittenAsYyyy, field))
 	}
 	return parsed, nil
 }
@@ -331,7 +332,7 @@ func organizationLocation(ctx context.Context, tx pgx.Tx) (*time.Location, error
 	}
 	location, err := time.LoadLocation(zone)
 	if err != nil || zone == "" || zone == "Local" {
-		return nil, fail(409, fmt.Sprintf("The organization's time zone %q is not a valid IANA zone. Fix it in Settings.", zone))
+		return nil, fail(409, fmt.Sprintf(messages.CurriculumOrganizationSTimeZoneIsNot, zone))
 	}
 	return location, nil
 }
@@ -383,10 +384,10 @@ type blockInput struct {
 func text(value string, max int, field string, required bool) (string, error) {
 	value = strings.TrimSpace(value)
 	if required && value == "" {
-		return "", fail(400, field+" is required.")
+		return "", fail(400, fmt.Sprintf(messages.CurriculumIsRequired, field))
 	}
 	if len(value) > max {
-		return "", fail(400, fmt.Sprintf("%s must be at most %d characters.", field, max))
+		return "", fail(400, fmt.Sprintf(messages.CurriculumMustBeAtMostCharacters, field, max))
 	}
 	return value, nil
 }
@@ -399,12 +400,12 @@ func cleanList(values []string, maxItems, maxLength int, field string) ([]string
 			continue
 		}
 		if len(value) > maxLength {
-			return nil, fail(400, fmt.Sprintf("Each of the %s must be at most %d characters.", field, maxLength))
+			return nil, fail(400, fmt.Sprintf(messages.CurriculumEachOfMustBeAtMost, field, maxLength))
 		}
 		cleaned = append(cleaned, value)
 	}
 	if len(cleaned) > maxItems {
-		return nil, fail(400, fmt.Sprintf("List at most %d %s.", maxItems, field))
+		return nil, fail(400, fmt.Sprintf(messages.CurriculumListAtMost, maxItems, field))
 	}
 	return cleaned, nil
 }
@@ -423,7 +424,7 @@ func (b *blockInput) clean(position int) error {
 	}
 	b.StartDate, b.EndDate = formatDate(b.start), formatDate(b.end)
 	if b.end.Before(b.start) {
-		return fail(400, label+" ends before it starts.")
+		return fail(400, fmt.Sprintf(messages.CurriculumEndsBeforeItStarts, label))
 	}
 	for _, field := range []struct {
 		value *string
@@ -443,7 +444,7 @@ func (b *blockInput) clean(position int) error {
 		return err
 	}
 	if len(b.SessionOutlines) > outlinesMax {
-		return fail(400, fmt.Sprintf("%s may have at most %d session outlines.", label, outlinesMax))
+		return fail(400, fmt.Sprintf(messages.CurriculumMayHaveAtMostSessionOutlines, label, outlinesMax))
 	}
 	outlines := make([]Outline, 0, len(b.SessionOutlines))
 	for index, outline := range b.SessionOutlines {
@@ -456,7 +457,7 @@ func (b *blockInput) clean(position int) error {
 		}
 		outline.TrainingLoad = strings.ToUpper(strings.TrimSpace(outline.TrainingLoad))
 		if !loads[outline.TrainingLoad] {
-			return fail(400, name+" training_load must be LOW, MEDIUM, HIGH or RECOVERY.")
+			return fail(400, fmt.Sprintf(messages.CurriculumTrainingLoadMustBeLowMedium, name))
 		}
 		outlines = append(outlines, outline)
 	}
@@ -468,22 +469,22 @@ func (b *blockInput) clean(position int) error {
 // and follow each other in sequence without overlapping. Gaps (a break week) are allowed.
 func validateStructure(start, end time.Time, blocks []blockInput) error {
 	if end.Before(start) {
-		return fail(400, "The curriculum's end_date must be on or after its start_date.")
+		return fail(400, messages.CurriculumCurriculumSEndDateMustBe)
 	}
 	if daysBetween(start, end)+1 > spanMaxDays {
-		return fail(400, "A curriculum can span at most 53 weeks. Split a longer plan into seasons.")
+		return fail(400, messages.CurriculumCurriculumCanSpanAtMost53)
 	}
 	if len(blocks) > blocksMax {
-		return fail(400, fmt.Sprintf("A curriculum can have at most %d blocks.", blocksMax))
+		return fail(400, fmt.Sprintf(messages.CurriculumCurriculumCanHaveAtMostBlocks, blocksMax))
 	}
 	for index, block := range blocks {
 		label := fmt.Sprintf("Block %d (%q)", index+1, block.Title)
 		if block.start.Before(start) || block.end.After(end) {
-			return fail(400, fmt.Sprintf("%s runs %s to %s, outside the curriculum's dates %s to %s.",
+			return fail(400, fmt.Sprintf(messages.CurriculumRunsToOutsideCurriculumSDates,
 				label, block.StartDate, block.EndDate, formatDate(start), formatDate(end)))
 		}
 		if index > 0 && !block.start.After(blocks[index-1].end) {
-			return fail(400, fmt.Sprintf("%s starts on %s, before block %d ends on %s. Blocks must follow each other in order without overlapping.",
+			return fail(400, fmt.Sprintf(messages.CurriculumStartsOnBeforeBlockEndsOn,
 				label, block.StartDate, index, blocks[index-1].EndDate))
 		}
 	}

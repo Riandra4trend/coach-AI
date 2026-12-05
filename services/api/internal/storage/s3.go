@@ -12,7 +12,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/football-coach-ai/api/internal/apperr"
 	"github.com/football-coach-ai/api/internal/config"
+	"github.com/football-coach-ai/api/internal/messages"
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 )
@@ -25,7 +27,11 @@ const (
 	MaxImport = 100 << 20
 )
 
-var ErrUnavailable = errors.New("original storage is not configured; set S3_ENDPOINT, S3_ACCESS_KEY, S3_SECRET_KEY and S3_BUCKET")
+// CodeUnconfigured tells the web app uploads are switched off on this server. Which S3 setting is
+// missing is named in the startup log (config.Gaps), not to the coach.
+const CodeUnconfigured = "storage_unconfigured"
+
+var ErrUnavailable = apperr.Coded(apperr.KindUnavailable, CodeUnconfigured, messages.StorageUnconfigured)
 
 type S3 struct {
 	client *minio.Client
@@ -92,31 +98,31 @@ func ValidateImport(name string, data []byte) (string, error) { return validate(
 
 func validate(name string, data []byte, limit int) (string, error) {
 	if len(data) == 0 || len(data) > limit {
-		return "", fmt.Errorf("file must be nonempty and at most %d MiB", limit>>20)
+		return "", fmt.Errorf(messages.UploadSize, limit>>20)
 	}
 	switch strings.ToLower(filepath.Ext(name)) {
 	case ".pdf":
 		if !bytes.HasPrefix(data, []byte("%PDF-")) {
-			return "", fmt.Errorf("PDF signature does not match extension")
+			return "", errors.New(messages.UploadPDFSignature)
 		}
 		return "application/pdf", nil
 	case ".docx":
 		if !bytes.HasPrefix(data, []byte{'P', 'K', 3, 4}) {
-			return "", fmt.Errorf("DOCX ZIP signature missing")
+			return "", errors.New(messages.UploadDOCXSignature)
 		}
 		z, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 		if err != nil {
-			return "", fmt.Errorf("invalid DOCX archive")
+			return "", errors.New(messages.UploadDOCXInvalid)
 		}
 		found, types := false, false
 		var expanded uint64
 		if len(z.File) > 2000 {
-			return "", fmt.Errorf("DOCX archive has too many entries")
+			return "", errors.New(messages.UploadDOCXEntries)
 		}
 		for _, f := range z.File {
 			expanded += f.UncompressedSize64
 			if expanded > 64<<20 {
-				return "", fmt.Errorf("DOCX expanded size exceeds 64 MiB")
+				return "", errors.New(messages.UploadDOCXExpanded)
 			}
 			if f.Name == "word/document.xml" {
 				found = true
@@ -126,18 +132,18 @@ func validate(name string, data []byte, limit int) (string, error) {
 			}
 		}
 		if !found || !types {
-			return "", fmt.Errorf("ZIP is not a DOCX document")
+			return "", errors.New(messages.UploadNotDOCX)
 		}
 		return "application/vnd.openxmlformats-officedocument.wordprocessingml.document", nil
 	case ".txt", ".md", ".html", ".htm":
 		if !utf8.Valid(data) || bytes.ContainsRune(data, 0) {
-			return "", fmt.Errorf("text must be UTF-8 without binary NUL bytes")
+			return "", errors.New(messages.UploadTextEncoding)
 		}
 		if strings.EqualFold(filepath.Ext(name), ".html") || strings.EqualFold(filepath.Ext(name), ".htm") {
 			return "text/html", nil
 		}
 		return "text/plain", nil
 	default:
-		return "", fmt.Errorf("allowed types: PDF, DOCX, TXT, MD and HTML")
+		return "", errors.New(messages.UploadAllowedTypes)
 	}
 }

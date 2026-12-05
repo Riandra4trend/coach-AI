@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -16,13 +17,15 @@ import (
 	"github.com/football-coach-ai/api/internal/calendar"
 	"github.com/football-coach-ai/api/internal/config"
 	"github.com/football-coach-ai/api/internal/knowledge"
+	"github.com/football-coach-ai/api/internal/logx"
 	"github.com/football-coach-ai/api/internal/store"
+	"github.com/football-coach-ai/api/internal/version"
 )
 
 func main() {
-	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	logx.Setup(logx.FromEnv("worker", version.Version))
 	if err := run(); err != nil {
-		slog.Error("worker stopped", "error", err.Error())
+		slog.Error("worker.stopped", logx.KeyError, err)
 		os.Exit(1)
 	}
 }
@@ -34,6 +37,9 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	for _, gap := range cfg.Gaps() {
+		slog.Warn("config.feature_disabled", "feature", gap.Feature, "missing", strings.Join(gap.Keys, ","))
+	}
 
 	db, err := store.New(ctx, cfg.DatabaseURL)
 	if err != nil {
@@ -54,6 +60,12 @@ func run() error {
 	calendarService.RegisterWorkers(workers)
 
 	client, err := river.NewClient(riverpgxv5.New(db.Pool), &river.Config{
+		// River's own lines share the JSON handler and its redaction. Its routine info lines (job
+		// counts every 30 seconds, retries the workers already log with their document or event)
+		// are demoted to debug; its warnings and errors stay.
+		Logger: slog.New(logx.Demote(slog.Default().Handler(), slog.LevelWarn)),
+		// A panic, and a job that used its last attempt, are logged at error with the job.
+		ErrorHandler: jobFailures{},
 		Queues: map[string]river.QueueConfig{
 			river.QueueDefault: {MaxWorkers: 4},
 			// One document at a time: parallel indexing exhausts a free-tier embedding quota.
@@ -70,7 +82,7 @@ func run() error {
 	if err := client.Start(ctx); err != nil {
 		return err
 	}
-	slog.Info("worker started", "env", cfg.Env)
+	slog.Info("worker.started")
 	<-ctx.Done()
 	// Jobs get a few seconds to finish; the rest are cancelled, which River retries within
 	// seconds. A job left running when the process exits would wait for the one-hour
@@ -80,6 +92,7 @@ func run() error {
 	if err := client.Stop(soft); !errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
+	slog.Warn("worker.stop_timeout", "detail", "cancelling the jobs still running")
 	hard, cancelHard := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancelHard()
 	return client.StopAndCancel(hard)

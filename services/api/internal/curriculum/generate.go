@@ -2,7 +2,6 @@ package curriculum
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -14,12 +13,14 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"google.golang.org/genai"
 
 	"github.com/football-coach-ai/api/internal/ai"
+	"github.com/football-coach-ai/api/internal/apperr"
 	"github.com/football-coach-ai/api/internal/auth"
 	"github.com/football-coach-ai/api/internal/httpx"
+	"github.com/football-coach-ai/api/internal/logx"
+	"github.com/football-coach-ai/api/internal/messages"
 	"github.com/football-coach-ai/api/internal/rag"
 	"github.com/football-coach-ai/api/internal/store"
 )
@@ -79,24 +80,24 @@ type generateInput struct {
 func (in *generateInput) clean() (lengthOption, time.Time, error) {
 	var err error
 	if !auth.ValidID(in.TeamID) {
-		return lengthOption{}, time.Time{}, fail(400, "team_id must be a team identifier.")
+		return lengthOption{}, time.Time{}, fail(400, messages.CurriculumTeamIDMustBeTeamIdentifier)
 	}
 	option, ok := lengthOptions[strings.ToUpper(strings.TrimSpace(in.Length))]
 	if !ok {
-		return lengthOption{}, time.Time{}, fail(400, "length must be one of 2_WEEKS, 4_WEEKS, 6_WEEKS, 8_WEEKS, 12_WEEKS, HALF_SEASON or FULL_SEASON.")
+		return lengthOption{}, time.Time{}, fail(400, messages.CurriculumLengthMustBeOneOf2)
 	}
 	start, err := parseDate(in.StartDate, "start_date")
 	if err != nil {
 		return lengthOption{}, time.Time{}, err
 	}
 	if in.SessionsPerWeek < 0 || in.SessionsPerWeek > maxSessionsPerWeek {
-		return lengthOption{}, time.Time{}, fail(400, "sessions_per_week must be between 1 and 7.")
+		return lengthOption{}, time.Time{}, fail(400, messages.CurriculumSessionsPerWeekMustBeBetween)
 	}
 	if in.Focus, err = text(in.Focus, 500, "Focus", true); err != nil {
 		return lengthOption{}, time.Time{}, err
 	}
 	if len(in.Focus) < 3 {
-		return lengthOption{}, time.Time{}, fail(400, "Describe the focus in a few words, for example \"passing and build-up\".")
+		return lengthOption{}, time.Time{}, fail(400, messages.CurriculumDescribeFocusInFewWordsFor)
 	}
 	if in.Title, err = text(in.Title, titleMax, "Title", false); err != nil {
 		return lengthOption{}, time.Time{}, err
@@ -737,24 +738,11 @@ func (s *Service) retrieve(ctx context.Context, orgID string, queries []string, 
 	return results, nil
 }
 
-// modelFailure keeps unconfigured, budget and database errors as they are and turns everything
-// else from a model call into the friendly explanation the assistant package put first.
-func modelFailure(err error) error {
-	var pg *pgconn.PgError
-	if errors.Is(err, ai.ErrUnconfigured) || errors.Is(err, ai.ErrBudget) || errors.As(err, &pg) ||
-		errors.Is(err, context.Canceled) {
-		return err
-	}
-	friendly, _, _ := strings.Cut(err.Error(), ": ")
-	return &modelError{message: friendly, cause: err}
-}
-
 // retryHint is what the model hears about its previous attempt.
 func retryHint(err error) string {
 	message := err.Error()
-	var model *modelError
-	if errors.As(err, &model) && model.cause != nil {
-		message = model.cause.Error()
+	if failure, ok := apperr.As(err); ok && failure.Cause != nil {
+		message = failure.Cause.Error()
 	}
 	if strings.Contains(message, "unexpected end of JSON input") {
 		return "your answer was cut off because it was too long. Keep every text field much shorter."
@@ -762,9 +750,11 @@ func retryHint(err error) string {
 	return message
 }
 
+// terminal reports an error a second attempt cannot fix. The assistant returns a model failure as
+// an upstream error with the friendly message; unconfigured, budget, database and cancellation
+// errors are everything else.
 func terminal(err error) bool {
-	var model *modelError
-	return !errors.As(err, &model)
+	return apperr.KindOf(err) != apperr.KindUpstream
 }
 
 // generateCurriculum asks for the curriculum at most twice. The second attempt is told exactly
@@ -780,7 +770,7 @@ func (s *Service) generateCurriculum(ctx context.Context, p auth.Principal, prom
 		}
 		var draft draftCurriculum
 		if err := s.assistant.Generate(ctx, p, curriculumSystem, attemptPrompt, schema, &draft); err != nil {
-			lastErr = modelFailure(err)
+			lastErr = err
 			if terminal(lastErr) {
 				return draftCurriculum{}, nil, lastErr
 			}
@@ -788,10 +778,7 @@ func (s *Service) generateCurriculum(ctx context.Context, p auth.Principal, prom
 		}
 		warnings, err := normalizeDraft(&draft, spec)
 		if err != nil {
-			lastErr = &modelError{
-				message: "The assistant's curriculum did not pass validation (" + err.Error() + "). Nothing was saved. Try again, or narrow the focus.",
-				cause:   err,
-			}
+			lastErr = modelError(fmt.Sprintf(messages.CurriculumDraftFailed, err.Error()), err)
 			continue
 		}
 		return draft, warnings, nil
@@ -806,11 +793,11 @@ func (s *Service) generate(w http.ResponseWriter, r *http.Request) {
 	}
 	length, start, err := in.clean()
 	if err != nil {
-		respond(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	if !s.assistant.Available() {
-		respond(w, r, ai.ErrUnconfigured)
+		httpx.Fail(w, r, ai.ErrUnconfigured)
 		return
 	}
 	ctx := r.Context()
@@ -827,7 +814,7 @@ func (s *Service) generate(w http.ResponseWriter, r *http.Request) {
 		}
 		today := dateOf(s.now(), location)
 		if start.Before(today.AddDate(0, 0, -28)) || start.After(today.AddDate(0, 0, 366)) {
-			return fail(400, "start_date must be within the last four weeks or the next year.")
+			return fail(400, messages.CurriculumStartDateMustBeWithinLast)
 		}
 		end := start.AddDate(0, 0, 7*length.Weeks-1)
 		gc, err = loadGenerationContext(ctx, tx, p.OrganizationID, in.TeamID, start, end, location)
@@ -848,7 +835,7 @@ func (s *Service) generate(w http.ResponseWriter, r *http.Request) {
 	}, knowledgeTarget, knowledgeMinimum)
 	if err != nil {
 		// Planning can proceed without the library, but the coach must know it is ungrounded.
-		slog.WarnContext(ctx, "curriculum knowledge retrieval failed", "error", err.Error())
+		slog.WarnContext(ctx, "curriculum.retrieval_failed", logx.KeyError, err)
 		sources = nil
 		warnings = append(warnings, "The coaching knowledge library could not be searched, so this draft is not grounded in your documents.")
 	} else if len(sources) == 0 {
@@ -861,13 +848,13 @@ func (s *Service) generate(w http.ResponseWriter, r *http.Request) {
 	prompt := buildCurriculumPrompt(spec, in, gc, sources)
 	draft, repaired, err := s.generateCurriculum(ctx, p, prompt, spec)
 	if err != nil {
-		respond(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	warnings = append(warnings, repaired...)
 	authorized, err := s.assistant.Reauthorize(ctx, p.OrganizationID, draft.SourceIDs)
 	if err != nil {
-		respond(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	sourceIDs := make([]string, 0, len(authorized))

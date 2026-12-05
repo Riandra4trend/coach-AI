@@ -5,16 +5,14 @@ package curriculum
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/football-coach-ai/api/internal/ai"
+	"github.com/football-coach-ai/api/internal/apperr"
 	"github.com/football-coach-ai/api/internal/auth"
 	"github.com/football-coach-ai/api/internal/calendar"
 	"github.com/football-coach-ai/api/internal/config"
@@ -57,75 +55,23 @@ func (s *Service) Routes(r chi.Router) {
 	r.With(schedule).Post("/curricula/{curriculum}/schedule", s.confirmSchedule)
 }
 
-type apiError struct {
-	status  int
-	message string
-}
-
-func (e *apiError) Error() string { return e.message }
+// fail is an error with the status and message the coach should see. Database errors (including
+// the overlapping-curriculum constraint), forbidden teams and the assistant's sentinels are mapped
+// once, and 5xx logged with their cause, by httpx.Fail.
 func fail(status int, message string) error {
-	return &apiError{status, message}
+	return apperr.FromStatus(status, message)
 }
 
-// modelError is a model call or model output that could not be used. The coach sees the
-// friendly message; the cause is logged.
-type modelError struct {
-	message string
-	cause   error
-}
-
-func (e *modelError) Error() string { return e.message }
-func (e *modelError) Unwrap() error { return e.cause }
-
-func errorResponse(err error) (int, string) {
-	var api *apiError
-	var model *modelError
-	var pg *pgconn.PgError
-	switch {
-	case errors.As(err, &api):
-		return api.status, api.message
-	case errors.Is(err, auth.ErrForbidden):
-		return 403, "You do not have access to this team."
-	case errors.Is(err, pgx.ErrNoRows):
-		return 404, "Resource not found."
-	case errors.Is(err, ai.ErrUnconfigured):
-		return 503, "The AI assistant is not configured on this server; set GEMINI_API_KEY."
-	case errors.Is(err, ai.ErrBudget):
-		return 429, ai.ErrBudget.Error()
-	case errors.As(err, &model):
-		return 502, model.message
-	case errors.As(err, &pg):
-		switch pg.Code {
-		case "23505":
-			return 409, "That record already exists."
-		case "23503":
-			return 400, "A referenced record is unavailable in this organization."
-		case "23514", "22P02", "22007", "22008":
-			return 400, "One or more values are outside the permitted range."
-		case "23P01":
-			return 409, "These dates overlap another active curriculum for this team. Complete or archive it first."
-		}
-	}
-	return 500, "The request could not be completed; please retry."
-}
-
-func respond(w http.ResponseWriter, r *http.Request, err error) {
-	status, message := errorResponse(err)
-	if status >= 500 {
-		cause := err.Error()
-		var model *modelError
-		if errors.As(err, &model) && model.cause != nil {
-			cause = model.cause.Error()
-		}
-		slog.ErrorContext(r.Context(), "curriculum request failed", "path", r.URL.Path, "status", status, "error", cause)
-	}
-	httpx.Error(w, status, message)
+// modelError is a model call or model output that could not be used: a 502 whose message the
+// coach sees, with the cause kept for the log. It is the one failure a second attempt can fix.
+func modelError(message string, cause error) error {
+	return apperr.Wrap(apperr.KindUpstream, message, cause)
 }
 
 func (s *Service) run(w http.ResponseWriter, r *http.Request, fn func(tx pgx.Tx) error) bool {
 	p := auth.Current(r.Context())
 	if err := s.store.WithIdentity(r.Context(), p.OrganizationID, p.UserID, fn); err != nil {
-		respond(w, r, err)
+		httpx.Fail(w, r, err)
 		return false
 	}
 	return true

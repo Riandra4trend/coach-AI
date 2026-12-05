@@ -24,8 +24,38 @@ tags:
   - name: curriculum
   - name: matches
   - name: analytics
+  - name: health
 
 paths:
+  /healthz:
+    get:
+      tags: [health]
+      summary: Liveness, with the running version
+      description: Answers from the process alone and never checks a dependency.
+      security: []
+      responses:
+        "200":
+          description: The API process is running
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Liveness" }
+  /ready:
+    get:
+      tags: [health]
+      summary: Readiness, with the running version and each dependency
+      description: Pings PostgreSQL with a two-second limit.
+      security: []
+      responses:
+        "200":
+          description: Every dependency answered
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Readiness" }
+        "503":
+          description: A dependency did not answer
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Readiness" }
   /api/v1/status:
     get:
       tags: [auth]
@@ -1818,9 +1848,33 @@ components:
   schemas:
     Error:
       type: object
-      required: [error]
+      description: The one envelope every failure is answered with, including the `error` event of a chat stream.
+      required: [error, code, request_id]
       properties:
-        error: { type: string }
+        error: { type: string, description: "A message written for the person using the app" }
+        code: { type: string, description: "A stable code for the failure, such as not_found or ai_unconfigured" }
+        request_id: { type: string, description: "The request id, also sent as the X-Request-Id header and written on the request's log lines" }
+        field: { type: string, description: "The input at fault, when a single field is" }
+    Liveness:
+      type: object
+      required: [status, version]
+      properties:
+        status: { type: string, enum: [ok] }
+        version: { type: string, description: "The root package.json version the build was stamped with" }
+    Readiness:
+      type: object
+      required: [status, version, dependencies]
+      properties:
+        status: { type: string, enum: [ready, not-ready] }
+        version: { type: string, description: "The root package.json version the build was stamped with" }
+        dependencies:
+          type: array
+          items:
+            type: object
+            required: [name, status]
+            properties:
+              name: { type: string, enum: [database] }
+              status: { type: string, enum: [up, down] }
     Capabilities:
       type: object
       properties:

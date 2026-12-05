@@ -19,8 +19,10 @@ import (
 	"google.golang.org/genai"
 
 	"github.com/football-coach-ai/api/internal/ai"
+	"github.com/football-coach-ai/api/internal/apperr"
 	"github.com/football-coach-ai/api/internal/auth"
 	"github.com/football-coach-ai/api/internal/config"
+	"github.com/football-coach-ai/api/internal/messages"
 	"github.com/football-coach-ai/api/internal/store"
 )
 
@@ -510,7 +512,8 @@ func TestInsightsAgainstDatabase(t *testing.T) {
 	owner := f.principal(f.owner, f.orgA, "OWNER")
 	request := map[string]string{"team_id": f.teamA1}
 
-	if code, body := call(t, h, owner, "POST", "/analytics/insights", request); code != 503 || !strings.Contains(body["error"].(string), "GEMINI_API_KEY") {
+	if code, body := call(t, h, owner, "POST", "/analytics/insights", request); code != 503 || body["code"] != ai.CodeUnconfigured ||
+		strings.Contains(body["error"].(string), "GEMINI_API_KEY") {
 		t.Fatalf("no key configured: %d %v", code, body)
 	}
 
@@ -550,7 +553,8 @@ func TestInsightsAgainstDatabase(t *testing.T) {
 	if code, body := call(t, h, owner, "POST", "/analytics/insights", request); code != 429 || body["error"] != ai.ErrBudget.Error() {
 		t.Fatalf("budget: %d %v", code, body)
 	}
-	model.err = fmt.Errorf("%s: %w", "The assistant took too long to answer. Try again, or ask a narrower question.", context.DeadlineExceeded)
+	// The assistant returns a model failure as an upstream error carrying the coach's sentence.
+	model.err = apperr.Wrap(apperr.KindUpstream, messages.ModelTimeout, context.DeadlineExceeded)
 	if code, body := call(t, h, owner, "POST", "/analytics/insights", request); code != 502 || !strings.HasPrefix(body["error"].(string), "The assistant took too long") {
 		t.Fatalf("model failure: %d %v", code, body)
 	}

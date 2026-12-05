@@ -10,8 +10,10 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -22,12 +24,21 @@ import (
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 
+	"github.com/football-coach-ai/api/internal/apperr"
 	"github.com/football-coach-ai/api/internal/auth"
 	"github.com/football-coach-ai/api/internal/httpx"
+	"github.com/football-coach-ai/api/internal/logx"
+	"github.com/football-coach-ai/api/internal/messages"
 	"github.com/football-coach-ai/api/internal/store"
 )
 
 const calendarAPI = "https://www.googleapis.com/calendar/v3"
+
+// CodeCalendarUnconfigured tells the web app the integration is switched off on this server; the
+// reason (which setting is missing) goes to the startup log, not to the coach.
+const CodeCalendarUnconfigured = "calendar_unconfigured"
+
+var errUnconfigured = apperr.Coded(apperr.KindUnavailable, CodeCalendarUnconfigured, messages.CalendarNotConfigured)
 
 // Calendar access is a separate grant from signing in: the minimum scopes to write the
 // academy's events and to let the coach pick which calendar receives them.
@@ -36,27 +47,24 @@ var calendarScopes = []string{
 	"https://www.googleapis.com/auth/calendar.calendarlist.readonly",
 }
 
+// configureGoogle leaves the integration off when a setting is missing; the startup log names the
+// missing settings (config.Gaps), and this logs the cases a gap check cannot see.
 func (s *Service) configureGoogle() {
-	switch {
-	case s.cfg.GoogleClientID == "" || s.cfg.GoogleClientSecret == "":
-		s.configurationError = "Google Calendar is not configured on this server. Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET."
-		return
-	case s.cfg.TokenEncryptionKey == "":
-		s.configurationError = "Google Calendar is not configured on this server. Set TOKEN_ENCRYPTION_KEY to encrypt stored refresh tokens."
+	if s.cfg.GoogleClientID == "" || s.cfg.GoogleClientSecret == "" || s.cfg.TokenEncryptionKey == "" {
 		return
 	}
 	key, err := base64.StdEncoding.DecodeString(s.cfg.TokenEncryptionKey)
 	if err != nil || len(key) != 32 {
-		s.configurationError = "TOKEN_ENCRYPTION_KEY must be base64 of 32 random bytes."
+		slog.Warn("calendar.disabled", "reason", "TOKEN_ENCRYPTION_KEY must be base64 of 32 random bytes")
 		return
 	}
 	block, err := aes.NewCipher(key)
 	if err != nil {
-		s.configurationError = "The configured token encryption key could not be used."
+		slog.Warn("calendar.disabled", "reason", "token encryption key rejected", logx.KeyError, err)
 		return
 	}
 	if s.cipher, err = cipher.NewGCM(block); err != nil {
-		s.configurationError = "The configured token encryption key could not be used."
+		slog.Warn("calendar.disabled", "reason", "token encryption key rejected", logx.KeyError, err)
 		return
 	}
 	s.oauth = &oauth2.Config{
@@ -73,7 +81,7 @@ func (s *Service) redirectURL() string { return s.cfg.PublicURL + "/auth/google-
 
 func (s *Service) available() error {
 	if s.oauth == nil || s.cipher == nil {
-		return problem(503, s.configurationError)
+		return errUnconfigured
 	}
 	return nil
 }
@@ -93,12 +101,12 @@ func (s *Service) seal(token *oauth2.Token, org, user string) (string, error) {
 func (s *Service) open(encrypted, org, user string) (*oauth2.Token, error) {
 	raw, err := base64.StdEncoding.DecodeString(encrypted)
 	if err != nil || len(raw) <= s.cipher.NonceSize() {
-		return nil, problem(409, "The stored Google authorization could not be read. Reconnect Google Calendar.")
+		return nil, problem(409, messages.CalendarTokenUnreadable)
 	}
 	nonce, body := raw[:s.cipher.NonceSize()], raw[s.cipher.NonceSize():]
 	plain, err := s.cipher.Open(nil, nonce, body, connectionAAD(org, user))
 	if err != nil {
-		return nil, problem(409, "The stored Google authorization could not be decrypted. Reconnect Google Calendar.")
+		return nil, problem(409, messages.CalendarTokenUndecryptable)
 	}
 	var token oauth2.Token
 	if err := json.Unmarshal(plain, &token); err != nil {
@@ -144,11 +152,11 @@ func (s *Service) connectionStatus(w http.ResponseWriter, r *http.Request) {
 		return err
 	})
 	if err != nil {
-		respondError(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	if !result.Configured {
-		result.Error = s.configurationError
+		result.Error = messages.CalendarNotConfigured
 		// The exact values an administrator registers on the platform's OAuth client: one for
 		// signing in, one for this calendar grant.
 		result.RedirectURIs = []string{s.cfg.PublicURL + "/auth/google/callback", s.redirectURL()}
@@ -158,13 +166,13 @@ func (s *Service) connectionStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) connect(w http.ResponseWriter, r *http.Request) {
 	if err := s.available(); err != nil {
-		respondError(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	p := auth.Current(r.Context())
 	state := make([]byte, 32)
 	if _, err := rand.Read(state); err != nil {
-		respondError(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	value := base64.RawURLEncoding.EncodeToString(state)
@@ -179,7 +187,7 @@ func (s *Service) connect(w http.ResponseWriter, r *http.Request) {
 		 RETURNING COALESCE((SELECT email FROM users WHERE id=$3 AND google_subject IS NOT NULL),'')`,
 		hex.EncodeToString(sum[:]), verifier, p.UserID, p.OrganizationID).Scan(&email)
 	if err != nil {
-		respondError(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	// Offline access with consent is required: without a refresh token the export would
@@ -196,20 +204,21 @@ func (s *Service) connect(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) callback(w http.ResponseWriter, r *http.Request) {
-	redirect := func(message string) {
-		http.Redirect(w, r, s.cfg.PublicURL+"/integrations?calendar_error="+url.QueryEscape(message), http.StatusSeeOther)
+	// The redirect carries a stable code for the web app to explain; the cause goes to the log.
+	redirect := func(code string, cause error) {
+		auth.FailRedirect(w, r, s.cfg.PublicURL+"/integrations", auth.QueryCalendarError, "calendar.connect_failed", code, cause)
 	}
 	if err := s.available(); err != nil {
-		redirect(s.configurationError)
+		redirect(auth.RedirectNotConfigured, nil)
 		return
 	}
 	if failure := r.URL.Query().Get("error"); failure != "" {
-		redirect("Google reported: " + failure)
+		redirect(auth.ProviderFailure(failure))
 		return
 	}
 	code, state := r.URL.Query().Get("code"), r.URL.Query().Get("state")
 	if code == "" || state == "" {
-		redirect("The Google response was incomplete. Start the connection again.")
+		redirect(auth.RedirectIncomplete, nil)
 		return
 	}
 	sum := sha256.Sum256([]byte(state))
@@ -217,26 +226,30 @@ func (s *Service) callback(w http.ResponseWriter, r *http.Request) {
 	err := s.store.Pool.QueryRow(r.Context(),
 		`DELETE FROM oauth_states WHERE state_hash=$1 AND purpose='google_calendar' AND expires_at>now()
 		 RETURNING verifier,user_id::text,organization_id::text`, hex.EncodeToString(sum[:])).Scan(&verifier, &userID, &orgID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		redirect(auth.RedirectExpired, nil)
+		return
+	}
 	if err != nil {
-		redirect("This connection link has expired or was already used. Start again.")
+		redirect(auth.RedirectServerError, err)
 		return
 	}
 	if userID != auth.Current(r.Context()).UserID {
-		redirect("Sign in as the coach who started the connection, then try again.")
+		redirect(auth.RedirectWrongAccount, nil)
 		return
 	}
 	token, err := s.oauth.Exchange(r.Context(), code, oauth2.VerifierOption(verifier))
 	if err != nil {
-		redirect("Google rejected the authorization exchange. Start again.")
+		redirect(auth.RedirectExchangeFailed, err)
 		return
 	}
 	if token.RefreshToken == "" {
-		redirect("Google did not return a refresh token. Remove this app's access in your Google account, then connect again.")
+		redirect(auth.RedirectNoRefreshToken, nil)
 		return
 	}
 	sealed, err := s.seal(token, orgID, userID)
 	if err != nil {
-		redirect("The Google authorization could not be stored securely.")
+		redirect(auth.RedirectServerError, err)
 		return
 	}
 	err = s.store.WithIdentity(r.Context(), orgID, userID, func(tx pgx.Tx) error {
@@ -249,7 +262,7 @@ func (s *Service) callback(w http.ResponseWriter, r *http.Request) {
 		return audit(r.Context(), tx, auth.Principal{UserID: userID, OrganizationID: orgID}, "calendar.connected", "oauth_connection", userID, map[string]any{})
 	})
 	if err != nil {
-		redirect("The Google connection could not be saved.")
+		redirect(auth.RedirectServerError, err)
 		return
 	}
 	http.Redirect(w, r, s.cfg.PublicURL+"/integrations?calendar_connected=1", http.StatusSeeOther)
@@ -262,7 +275,7 @@ func (s *Service) client(ctx context.Context, conn connection, org string) (*htt
 		return nil, err
 	}
 	if !conn.Connected {
-		return nil, problem(409, "Connect Google Calendar first.")
+		return nil, problem(409, messages.CalendarConnectFirst)
 	}
 	token, err := s.open(conn.Encrypted, org, conn.UserID)
 	if err != nil {
@@ -271,27 +284,37 @@ func (s *Service) client(ctx context.Context, conn connection, org string) (*htt
 	source := s.oauth.TokenSource(ctx, token)
 	refreshed, err := source.Token()
 	if err != nil {
-		s.markConnectionError(ctx, org, conn.UserID, "Google refused the stored authorization. Reconnect Google Calendar.")
-		return nil, problem(409, "Google refused the stored authorization. Reconnect Google Calendar.")
+		slog.WarnContext(ctx, "calendar.token_refresh_failed", "connection", conn.ID, logx.KeyError, err)
+		s.markConnectionError(ctx, org, conn.UserID, messages.CalendarReconnect)
+		return nil, problem(409, messages.CalendarReconnect)
 	}
 	if refreshed.AccessToken != token.AccessToken {
-		if sealed, err := s.seal(refreshed, org, conn.UserID); err == nil {
-			_ = s.store.WithIdentity(ctx, org, conn.UserID, func(tx pgx.Tx) error {
+		// A refreshed token that is not stored still works for this call, so the export goes on;
+		// the next call refreshes again.
+		sealed, err := s.seal(refreshed, org, conn.UserID)
+		if err == nil {
+			err = s.store.WithIdentity(ctx, org, conn.UserID, func(tx pgx.Tx) error {
 				_, err := tx.Exec(ctx, `UPDATE oauth_connections SET encrypted_token=$3,updated_at=now()
 				 WHERE organization_id=$1 AND user_id=$2 AND provider='google_calendar'`, org, conn.UserID, sealed)
 				return err
 			})
+		}
+		if err != nil {
+			slog.WarnContext(ctx, "calendar.token_store_failed", "connection", conn.ID, logx.KeyError, err)
 		}
 	}
 	return oauth2.NewClient(ctx, oauth2.StaticTokenSource(refreshed)), nil
 }
 
 func (s *Service) markConnectionError(ctx context.Context, org, user, message string) {
-	_ = s.store.WithIdentity(ctx, org, user, func(tx pgx.Tx) error {
+	err := s.store.WithIdentity(ctx, org, user, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `UPDATE oauth_connections SET status='ERROR',error=$3,updated_at=now()
 		 WHERE organization_id=$1 AND user_id=$2 AND provider='google_calendar'`, org, user, message)
 		return err
 	})
+	if err != nil {
+		slog.ErrorContext(ctx, "calendar.connection_status_failed", logx.KeyError, err)
+	}
 }
 
 func googleCall(ctx context.Context, client *http.Client, method, path string, body any, out any) (int, error) {
@@ -334,12 +357,12 @@ func (s *Service) listCalendars(w http.ResponseWriter, r *http.Request) {
 		conn, err = s.loadConnection(r.Context(), tx, p.OrganizationID, p.UserID)
 		return err
 	}); err != nil {
-		respondError(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	client, err := s.client(r.Context(), conn, p.OrganizationID)
 	if err != nil {
-		respondError(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	var payload struct {
@@ -351,7 +374,7 @@ func (s *Service) listCalendars(w http.ResponseWriter, r *http.Request) {
 		} `json:"items"`
 	}
 	if _, err := googleCall(r.Context(), client, http.MethodGet, "/users/me/calendarList?maxResults=250&minAccessRole=writer", nil, &payload); err != nil {
-		respondError(w, r, problem(502, "Google Calendar could not be reached. Try again shortly."))
+		httpx.Fail(w, r, apperr.Wrap(apperr.KindUpstream, messages.CalendarUnreachable, err))
 		return
 	}
 	items := make([]map[string]any, 0, len(payload.Items))
@@ -376,7 +399,7 @@ func (s *Service) selectCalendar(w http.ResponseWriter, r *http.Request) {
 	}
 	in.CalendarID = strings.TrimSpace(in.CalendarID)
 	if in.CalendarID == "" || len(in.CalendarID) > 320 {
-		respondError(w, r, problem(400, "Choose a calendar to export to."))
+		httpx.Fail(w, r, problem(400, messages.CalendarChooseCalendarToExportTo))
 		return
 	}
 	p := auth.Current(r.Context())
@@ -387,11 +410,11 @@ func (s *Service) selectCalendar(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if tag.RowsAffected() == 0 {
-			return problem(409, "Connect Google Calendar first.")
+			return problem(409, messages.CalendarConnectFirst)
 		}
 		return audit(r.Context(), tx, p, "calendar.target_selected", "oauth_connection", p.UserID, map[string]any{"calendar_id": in.CalendarID})
 	}); err != nil {
-		respondError(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	// Events already exported to the previous calendar keep their mapping and are not moved.
@@ -408,7 +431,7 @@ func (s *Service) requestSync(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if !conn.Connected {
-			return problem(409, "Connect Google Calendar first.")
+			return problem(409, messages.CalendarConnectFirst)
 		}
 		rows, err := tx.Query(r.Context(), `SELECT id::text FROM calendar_events
 		 WHERE organization_id=$1 AND ends_at>now()-interval '30 days' ORDER BY starts_at LIMIT 500`, p.OrganizationID)
@@ -436,11 +459,11 @@ func (s *Service) requestSync(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	}); err != nil {
-		respondError(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	if s.queue == nil {
-		respondError(w, r, problem(503, "The background worker is not running, so synchronization cannot be queued."))
+		httpx.Fail(w, r, problem(503, messages.CalendarSyncWorkerDown))
 		return
 	}
 	httpx.JSON(w, 200, map[string]any{"queued": true, "events": queued})
@@ -458,7 +481,7 @@ func (s *Service) disconnect(w http.ResponseWriter, r *http.Request) {
 		}
 		return audit(r.Context(), tx, p, "calendar.disconnected", "oauth_connection", p.UserID, map[string]any{})
 	}); err != nil {
-		respondError(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	httpx.JSON(w, 200, map[string]any{"disconnected": true,
@@ -505,7 +528,22 @@ func googleEventID(eventID string) string {
 	return "coachai" + strings.ToLower(strings.ReplaceAll(eventID, "-", ""))
 }
 
+// Work exports one event. A failure is logged here with the event and attempt, because River
+// only records it on the job row, and is returned so River retries it.
 func (w *syncWorker) Work(ctx context.Context, job *river.Job[SyncArgs]) error {
+	ctx = logx.WithIdentity(ctx, job.Args.OrganizationID, job.Args.ActorID)
+	err := w.export(ctx, job)
+	if err != nil {
+		attrs := []any{"event_id", job.Args.EventID, logx.KeyError, err}
+		if job.JobRow != nil {
+			attrs = append(attrs, "job_id", job.ID, "attempt", job.Attempt)
+		}
+		slog.ErrorContext(ctx, "calendar.export_failed", attrs...)
+	}
+	return err
+}
+
+func (w *syncWorker) export(ctx context.Context, job *river.Job[SyncArgs]) error {
 	service := w.service
 	if err := service.available(); err != nil {
 		return err
@@ -583,7 +621,7 @@ func (s *Service) exportEvent(ctx context.Context, org string, conn connection, 
 		}
 		status, err := googleCall(ctx, client, http.MethodDelete, path+"/"+url.PathEscape(googleID), nil, nil)
 		if err != nil && status != http.StatusNotFound && status != http.StatusGone {
-			s.markConnectionError(ctx, org, conn.UserID, "A cancelled event could not be removed from Google Calendar.")
+			s.markConnectionError(ctx, org, conn.UserID, messages.CalendarRemoveFailed)
 			return err
 		}
 	} else {
@@ -605,7 +643,7 @@ func (s *Service) exportEvent(ctx context.Context, org string, conn connection, 
 			}
 		}
 		if err != nil {
-			s.markConnectionError(ctx, org, conn.UserID, "Google Calendar rejected the last export. Reconnect or retry.")
+			s.markConnectionError(ctx, org, conn.UserID, messages.CalendarExportRejected)
 			return err
 		}
 	}

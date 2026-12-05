@@ -13,20 +13,49 @@ import (
 	"github.com/pressly/goose/v3"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 	"github.com/riverqueue/river/rivermigrate"
+
+	"github.com/football-coach-ai/api/internal/logx"
+	"github.com/football-coach-ai/api/internal/version"
 )
 
 // The migration command runs as the database owner. The application itself connects with a
 // non-owner role that cannot bypass row-level security.
 func main() {
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	logx.Setup(logx.FromEnv("migrate", version.Version))
+	goose.SetLogger(gooseLog{})
 	if err := run(); err != nil {
-		slog.Error("migration failed", "error", err.Error())
+		slog.Error("migrate.failed", logx.KeyError, err)
 		os.Exit(1)
 	}
-	slog.Info("migrations applied")
+	slog.Info("migrate.applied")
+}
+
+// gooseLog sends goose's progress lines through the structured logger instead of its own plain
+// one, so a deployment's migration output is JSON like every other service's.
+type gooseLog struct{}
+
+func (gooseLog) Printf(format string, values ...any) {
+	slog.Info("migrate.goose", "detail", strings.TrimSpace(fmt.Sprintf(format, values...)))
+}
+
+func (gooseLog) Fatalf(format string, values ...any) {
+	slog.Error("migrate.goose_fatal", "detail", strings.TrimSpace(fmt.Sprintf(format, values...)))
+	os.Exit(1)
 }
 
 func run() error {
+	// The api and worker reject a bad log setting in config.Load; this command reads no other
+	// configuration, so it checks the two itself rather than ignoring a typo.
+	if level := os.Getenv(logx.EnvKeyLevel); level != "" {
+		if _, err := logx.ParseLevel(level); err != nil {
+			return err
+		}
+	}
+	if format := os.Getenv(logx.EnvKeyFormat); format != "" {
+		if _, err := logx.ParseFormat(format); err != nil {
+			return err
+		}
+	}
 	url := os.Getenv("MIGRATION_DATABASE_URL")
 	if url == "" {
 		url = os.Getenv("DATABASE_URL")
@@ -43,6 +72,9 @@ func run() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
+	// The connection string is logged without its password, so the log shows which database
+	// was migrated.
+	slog.Info("migrate.started", "database", logx.ConnectionURL(url), "directory", directory)
 
 	config, err := pgxpool.ParseConfig(url)
 	if err != nil {

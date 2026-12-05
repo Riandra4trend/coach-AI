@@ -19,8 +19,11 @@ import (
 	"google.golang.org/genai"
 
 	"github.com/football-coach-ai/api/internal/ai"
+	"github.com/football-coach-ai/api/internal/apperr"
 	"github.com/football-coach-ai/api/internal/auth"
 	"github.com/football-coach-ai/api/internal/httpx"
+	"github.com/football-coach-ai/api/internal/logx"
+	"github.com/football-coach-ai/api/internal/messages"
 	"github.com/football-coach-ai/api/internal/rag"
 	"github.com/football-coach-ai/api/internal/store"
 )
@@ -145,12 +148,13 @@ type reviewRequest struct {
 
 var languages = map[string]string{"en": "English", "id": "Indonesian (Bahasa Indonesia)"}
 
-// decodeOptional accepts an empty body as "all defaults", which a plain POST button sends.
+// decodeOptional accepts an empty body as "all defaults", which a plain POST button sends. A
+// malformed body is described the same way httpx.Decode describes it, without decoder internals.
 func decodeOptional(w http.ResponseWriter, r *http.Request, value any) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 	raw, err := io.ReadAll(r.Body)
 	if err != nil {
-		httpx.Error(w, 400, "The request body is too large or unreadable.")
+		httpx.Fail(w, r, httpx.DecodeError(err))
 		return false
 	}
 	if len(bytes.TrimSpace(raw)) == 0 {
@@ -159,11 +163,11 @@ func decodeOptional(w http.ResponseWriter, r *http.Request, value any) bool {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(value); err != nil {
-		httpx.Error(w, 400, "Invalid JSON request: "+err.Error())
+		httpx.Fail(w, r, httpx.DecodeError(err))
 		return false
 	}
 	if err := decoder.Decode(new(any)); err != io.EOF {
-		httpx.Error(w, 400, "Request must contain a single JSON value")
+		httpx.Fail(w, r, apperr.WrapCoded(apperr.KindValidation, httpx.CodeInvalidJSON, messages.BodyMultipleValues, err))
 		return false
 	}
 	return true
@@ -175,11 +179,11 @@ func (in *reviewRequest) clean() error {
 		in.Language = "en"
 	}
 	if _, ok := languages[in.Language]; !ok {
-		return fail(400, "language must be en or id.")
+		return fail(400, messages.MatchesLanguageMustBeEnOrID)
 	}
 	in.Question = strings.TrimSpace(in.Question)
 	if tooLong(in.Question, 300) {
-		return fail(400, "Keep the question to 300 characters.")
+		return fail(400, messages.MatchesKeepQuestionTo300Characters)
 	}
 	return nil
 }
@@ -226,7 +230,7 @@ func (s *Service) gatherReview(ctx context.Context, tx pgx.Tx, matchID string) (
 		return data, err
 	}
 	if data.match.Status != "COMPLETED" {
-		return data, fail(409, "Record the result and mark the match COMPLETED before requesting a review.")
+		return data, fail(409, messages.MatchesRecordResultAndMarkMatchCompleted)
 	}
 	if data.location, err = organizationLocation(ctx, tx, p.OrganizationID); err != nil {
 		return data, err
@@ -870,26 +874,17 @@ func mergeGaps(computed, model []string) []string {
 	return merged
 }
 
-// friendly keeps the coach-facing sentence the assistant facade puts before the raw cause.
-func friendly(err error) string {
-	message := err.Error()
-	if head, _, found := strings.Cut(message, ": "); found && strings.HasSuffix(head, ".") {
-		return head
-	}
-	return "The assistant could not complete this review. Try again."
-}
-
 func (s *Service) createReview(w http.ResponseWriter, r *http.Request) {
 	var request reviewRequest
 	if !decodeOptional(w, r, &request) {
 		return
 	}
 	if err := request.clean(); err != nil {
-		respond(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	if s.model == nil || !s.model.Available() {
-		respond(w, r, ai.ErrUnconfigured)
+		httpx.Fail(w, r, ai.ErrUnconfigured)
 		return
 	}
 	ctx := r.Context()
@@ -909,7 +904,7 @@ func (s *Service) createReview(w http.ResponseWriter, r *http.Request) {
 	citations, err := s.model.Search(ctx, p.OrganizationID, inputs.KnowledgeQuery, 4)
 	if err != nil {
 		// Retrieval failing must not block a review grounded in the team's own data.
-		slog.WarnContext(ctx, "match review knowledge search failed", "error", err.Error())
+		slog.WarnContext(ctx, "matches.review_retrieval_failed", "match", matchID, logx.KeyError, err)
 		citations = nil
 	}
 	if len(citations) > 4 {
@@ -925,7 +920,7 @@ func (s *Service) createReview(w http.ResponseWriter, r *http.Request) {
 	}
 	matchData, err := data.matchData(gapTexts(gaps, "en"))
 	if err != nil {
-		respond(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	prompt := reviewPrompt(matchData, citations, request, inputs.Sparse)
@@ -939,7 +934,7 @@ func (s *Service) createReview(w http.ResponseWriter, r *http.Request) {
 		content = ReviewContent{}
 		if err := s.model.Generate(ctx, p, reviewSystem, attemptPrompt, reviewSchema(), &content); err != nil {
 			if errors.Is(err, ai.ErrUnconfigured) || errors.Is(err, ai.ErrBudget) {
-				respond(w, r, err)
+				httpx.Fail(w, r, err)
 				return
 			}
 			var syntax *json.SyntaxError
@@ -949,7 +944,7 @@ func (s *Service) createReview(w http.ResponseWriter, r *http.Request) {
 				lastErr = errors.New("the answer was not JSON matching the required schema")
 				continue
 			}
-			respond(w, r, &modelError{message: friendly(err), cause: err})
+			httpx.Fail(w, r, reviewFailure(err))
 			return
 		}
 		if lastErr = validateReview(&content, inputs.Sparse, offered); lastErr == nil {
@@ -957,13 +952,13 @@ func (s *Service) createReview(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if lastErr != nil {
-		respond(w, r, &modelError{message: "The assistant's review did not pass validation (" + lastErr.Error() + "). Try again.", cause: lastErr})
+		httpx.Fail(w, r, modelError(fmt.Sprintf(messages.ReviewDraftFailed, lastErr.Error()), lastErr))
 		return
 	}
 	content.DataGaps = mergeGaps(gapTexts(gaps, request.Language), content.DataGaps)
 	authorized, err := s.model.Reauthorize(ctx, p.OrganizationID, content.SourceIDs)
 	if err != nil {
-		respond(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	allowed := map[string]rag.Citation{}
@@ -1096,7 +1091,7 @@ func (s *Service) listReviews(w http.ResponseWriter, r *http.Request) {
 	if raw := r.URL.Query().Get("limit"); raw != "" {
 		parsed, err := strconv.Atoi(raw)
 		if err != nil || parsed < 1 || parsed > 50 {
-			respond(w, r, fail(400, "limit must be between 1 and 50."))
+			httpx.Fail(w, r, fail(400, messages.MatchesLimitMustBeBetween1And2))
 			return
 		}
 		limit = parsed

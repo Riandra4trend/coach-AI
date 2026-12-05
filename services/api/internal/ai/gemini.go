@@ -10,12 +10,18 @@ import (
 
 	"google.golang.org/genai"
 
+	"github.com/football-coach-ai/api/internal/apperr"
 	"github.com/football-coach-ai/api/internal/config"
+	"github.com/football-coach-ai/api/internal/messages"
 )
 
+// CodeUnconfigured tells the web app the assistant is switched off on this server.
+const CodeUnconfigured = "ai_unconfigured"
+
 // ErrUnconfigured is returned as an actionable 503 rather than a silent fallback answer:
-// an unconfigured deployment must not look like a working coaching assistant.
-var ErrUnconfigured = fmt.Errorf("the AI assistant is not configured on this server; set GEMINI_API_KEY")
+// an unconfigured deployment must not look like a working coaching assistant. The missing
+// setting is named in the startup log (config.Gaps), never to the coach.
+var ErrUnconfigured = apperr.Coded(apperr.KindUnavailable, CodeUnconfigured, messages.AIUnconfigured)
 
 type Usage struct {
 	Model        string

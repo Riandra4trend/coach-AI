@@ -107,7 +107,7 @@ that is not in the future.
 | `retrieved_at` | yes | Download date, `YYYY-MM-DD` |
 
 The importer stores `title`, `publisher` (as author), `year` and a source line
-(`"<publisher> — <landing_url or source_url>"`) on the document. The remaining fields are
+(`"<publisher> (<landing_url or source_url>)"`) on the document. The remaining fields are
 catalogue metadata kept in this manifest for curation.
 
 ## Import, re-import and fetch

@@ -181,12 +181,15 @@ func TestObjectKeyCarriesIdentity(t *testing.T) {
 	if keyHash("organizations/x/documents/y/z.pdf") != "" || keyHash("global/documents/a/b") != "" {
 		t.Fatal("keys not made by the importer carry no hash")
 	}
-	if got := d.source(); got != "Test Federation — https://example.org/coaching" {
+	if got := d.source(); got != "Test Federation (https://example.org/coaching)" {
 		t.Fatalf("source prefers the landing page, got %q", got)
 	}
 	d.LandingURL = ""
-	if got := d.source(); got != "Test Federation — "+d.SourceURL {
+	if got := d.source(); got != "Test Federation ("+d.SourceURL+")" {
 		t.Fatalf("source falls back to source_url, got %q", got)
+	}
+	if strings.ContainsRune(d.source(), rune(0x2014)) {
+		t.Fatal("the stored source must not use an em dash")
 	}
 }
 

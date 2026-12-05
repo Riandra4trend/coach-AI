@@ -3,6 +3,7 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -13,8 +14,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"google.golang.org/genai"
 
+	"github.com/football-coach-ai/api/internal/apperr"
 	"github.com/football-coach-ai/api/internal/auth"
 	"github.com/football-coach-ai/api/internal/httpx"
+	"github.com/football-coach-ai/api/internal/logx"
+	"github.com/football-coach-ai/api/internal/messages"
 	"github.com/football-coach-ai/api/internal/rag"
 	"github.com/football-coach-ai/api/internal/store"
 	"github.com/football-coach-ai/api/internal/training"
@@ -112,11 +116,11 @@ func (s *Service) postMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	in.Message = strings.TrimSpace(in.Message)
 	if in.Message == "" || len(in.Message) > 4000 {
-		respond(w, r, fail(400, "Write a message of at most 4000 characters."))
+		httpx.Fail(w, r, apperr.Invalid("message", messages.MessageLength))
 		return
 	}
 	if !s.gemini.Available() {
-		respond(w, r, ErrUnconfigured)
+		httpx.Fail(w, r, ErrUnconfigured)
 		return
 	}
 	p := auth.Current(r.Context())
@@ -143,7 +147,7 @@ func (s *Service) postMessage(w http.ResponseWriter, r *http.Request) {
 
 	events, ok := newStream(w)
 	if !ok {
-		respond(w, r, fail(500, "Streaming is not supported by this server."))
+		httpx.Fail(w, r, apperr.New(apperr.KindInternal, messages.StreamingUnsupported))
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
@@ -156,14 +160,14 @@ func (s *Service) postMessage(w http.ResponseWriter, r *http.Request) {
 
 	intent, classifyUsage, err := s.classify(ctx, in.Message, teamContext)
 	if err != nil {
-		slog.WarnContext(ctx, "intent classification failed, continuing without it", "error", err.Error())
+		slog.WarnContext(ctx, "ai.classification_failed", "conversation", conversation.ID, "detail", "continuing without intents", logx.KeyError, err)
 	} else {
 		usage = append(usage, classifyUsage)
 	}
 	if intent.KnowledgeQuery != "" {
 		citations, mode, err := s.retriever.Search(ctx, p.OrganizationID, intent.KnowledgeQuery, 6)
 		if err != nil {
-			slog.WarnContext(ctx, "knowledge retrieval failed", "error", err.Error())
+			slog.WarnContext(ctx, "ai.retrieval_failed", "conversation", conversation.ID, logx.KeyError, err)
 		} else {
 			for _, citation := range citations {
 				tc.addCitation(citation)
@@ -189,10 +193,10 @@ func (s *Service) postMessage(w http.ResponseWriter, r *http.Request) {
 	answer, answerUsage, err := s.converse(ctx, events, tc, history, prompt)
 	usage = append(usage, answerUsage...)
 	if err != nil {
-		// The coach sees a short explanation; the operator needs the real cause.
-		slog.ErrorContext(ctx, "assistant answer failed", "conversation", conversation.ID, "model", s.gemini.Model(),
-			"tools", len(tc.seenTools), "error", err.Error())
-		events.send("error", map[string]string{"error": friendlyModelError(err)})
+		// The coach sees a short explanation and the request id; the operator needs the real cause.
+		slog.ErrorContext(ctx, "ai.answer_failed", "conversation", conversation.ID, "model", s.gemini.Model(),
+			"tools", len(tc.seenTools), logx.KeyError, err)
+		events.send("error", httpx.EnvelopeFor(ctx, modelFailure(err)))
 		s.recordUsage(ctx, p, usage)
 		return
 	}
@@ -206,7 +210,7 @@ func (s *Service) postMessage(w http.ResponseWriter, r *http.Request) {
 		usage = append(usage, planUsage...)
 		switch {
 		case err != nil:
-			slog.WarnContext(ctx, "training draft rejected", "conversation", conversation.ID, "model", s.gemini.Model(), "error", err.Error())
+			slog.WarnContext(ctx, "ai.training_draft_rejected", "conversation", conversation.ID, "model", s.gemini.Model(), logx.KeyError, err)
 			events.send("text", map[string]string{"text": "\n\n" + planFailureNote(err)})
 			answer += "\n\n" + planFailureNote(err)
 		default:
@@ -222,8 +226,8 @@ func (s *Service) postMessage(w http.ResponseWriter, r *http.Request) {
 
 	messageID, err := s.persist(ctx, p, conversation, in.Message, answer, metadata, tc.citations)
 	if err != nil {
-		slog.ErrorContext(ctx, "could not store conversation turn", "error", err.Error())
-		events.send("error", map[string]string{"error": "The answer could not be saved to this conversation."})
+		slog.ErrorContext(ctx, "ai.turn_not_saved", "conversation", conversation.ID, logx.KeyError, err)
+		events.send("error", httpx.EnvelopeFor(ctx, apperr.Wrap(apperr.KindInternal, messages.AnswerNotSaved, err)))
 		s.recordUsage(ctx, p, usage)
 		return
 	}
@@ -232,7 +236,7 @@ func (s *Service) postMessage(w http.ResponseWriter, r *http.Request) {
 	if len(answerUsage) > 0 {
 		answeredBy = answerUsage[len(answerUsage)-1].Model
 	}
-	slog.InfoContext(ctx, "assistant answered", "conversation", conversation.ID, "model", answeredBy,
+	slog.InfoContext(ctx, "ai.answered", "conversation", conversation.ID, "model", answeredBy,
 		"intents", intent.Intents, "tools", tc.seenTools, "sources", len(tc.citations), "training_draft", proposal != nil,
 		"curriculum_suggestion", suggestion != nil)
 	// Sent only once the answer is stored: the web app links the drafted curriculum to this
@@ -247,28 +251,51 @@ func (s *Service) postMessage(w http.ResponseWriter, r *http.Request) {
 	events.send("done", done)
 }
 
-func friendlyModelError(err error) string {
-	message := err.Error()
-	switch {
-	case strings.Contains(message, "every configured Gemini model failed"):
-		return "Every configured Gemini model is overloaded or over its quota right now (free-tier API keys are hit hardest). Try again in a minute."
-	case strings.Contains(message, "context deadline exceeded"), strings.Contains(message, "context canceled"):
-		return "The assistant took too long to answer. Try again, or ask a narrower question."
-	case strings.Contains(message, "429"), strings.Contains(strings.ToLower(message), "quota"):
-		return "Gemini is rate limiting this project right now. Try again shortly."
-	case strings.Contains(message, "401"), strings.Contains(message, "403"), strings.Contains(strings.ToLower(message), "api key"):
-		return "Gemini rejected this server's API key. Check GEMINI_API_KEY."
-	case strings.Contains(message, "404"), strings.Contains(message, "NOT_FOUND"):
-		return "The configured Gemini model is not available to this API key. Check GEMINI_MODEL."
-	case strings.Contains(message, "503"), strings.Contains(message, "UNAVAILABLE"), strings.Contains(strings.ToLower(message), "overloaded"):
-		return "Gemini is temporarily overloaded. Try again in a moment."
+// Codes for a model call that failed, so the web app can tell an outage from a setup problem.
+const (
+	CodeModelOverloaded    = "ai_overloaded"
+	CodeModelTimeout       = "ai_timeout"
+	CodeModelRateLimited   = "ai_rate_limited"
+	CodeModelMisconfigured = "ai_misconfigured"
+	CodeModelFailed        = "ai_failed"
+)
+
+// modelFailure classifies a model error by its type, not by searching its text, into a 502 the
+// coach can act on. The provider's error stays the cause, which only reaches the log.
+func modelFailure(err error) *apperr.Error {
+	if known, ok := apperr.As(err); ok {
+		return known
 	}
-	return "The assistant could not complete this answer. Try again."
+	failure := func(code, message string) *apperr.Error {
+		return apperr.WrapCoded(apperr.KindUpstream, code, message, err)
+	}
+	var api genai.APIError
+	switch {
+	case errors.Is(err, errAllModels):
+		return failure(CodeModelOverloaded, messages.ModelOverloaded)
+	case errors.Is(err, errSilentModel), errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+		return failure(CodeModelTimeout, messages.ModelTimeout)
+	case !errors.As(err, &api):
+		return failure(CodeModelFailed, messages.ModelFailed)
+	case api.Code == http.StatusTooManyRequests:
+		return failure(CodeModelRateLimited, messages.ModelRateLimited)
+	case api.Code == http.StatusUnauthorized, api.Code == http.StatusForbidden:
+		return failure(CodeModelMisconfigured, messages.ModelKeyRejected)
+	case api.Code == http.StatusNotFound:
+		return failure(CodeModelMisconfigured, messages.ModelMissing)
+	case api.Code >= http.StatusInternalServerError:
+		return failure(CodeModelOverloaded, messages.ModelUnavailable)
+	}
+	return failure(CodeModelFailed, messages.ModelFailed)
 }
 
+// planFailureNote is appended to the answer and stored with it, so it only ever quotes a plan
+// validation message, never a database or provider error.
 func planFailureNote(err error) string {
-	return "I could not produce a session plan that passes this platform's validation (" + err.Error() +
-		"). Nothing was saved. Tell me the duration, player count and focus and I will try again."
+	if apperr.KindOf(err) == apperr.KindValidation {
+		return fmt.Sprintf(messages.PlanNotDrafted, strings.TrimSuffix(apperr.MessageOf(err, ""), "."))
+	}
+	return messages.PlanNotDraftedGeneric
 }
 
 // checkBudget enforces the per-organization daily request budget inside the request
@@ -281,7 +308,7 @@ func (s *Service) checkBudget(ctx context.Context, tx pgx.Tx) error {
 		return err
 	}
 	if used >= s.cfg.AIRequestsPerDay {
-		return fail(429, "This organization has reached its daily AI request budget. It resets at midnight UTC.")
+		return ErrBudget
 	}
 	return nil
 }
@@ -509,7 +536,7 @@ func (s *Service) converse(ctx context.Context, events *stream, tc *toolContext,
 		if used == "" || len(remaining) == 0 {
 			return answer, usage, err
 		}
-		slog.WarnContext(ctx, "restarting the answer on the next Gemini model", "failed_model", used, "error", shortError(err))
+		slog.WarnContext(ctx, "ai.answer_restarted", "failed_model", used, "detail", "restarting on the next Gemini model", logx.KeyError, shortError(err))
 		models = remaining
 	}
 }
@@ -689,6 +716,6 @@ func (s *Service) recordUsage(ctx context.Context, p auth.Principal, usage []Usa
 		 VALUES($1,$2,$3,$4,$5,$6)`, store.NewID(), p.OrganizationID, p.UserID, total.Model, total.InputTokens, total.OutputTokens)
 		return err
 	}); err != nil {
-		slog.ErrorContext(ctx, "could not record AI usage", "error", err.Error())
+		slog.ErrorContext(ctx, "ai.usage_not_recorded", logx.KeyError, err)
 	}
 }

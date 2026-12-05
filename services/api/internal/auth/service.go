@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
-	"log/slog"
 	"net/http"
 	"net/mail"
 	"strings"
@@ -15,8 +14,10 @@ import (
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/football-coach-ai/api/internal/apperr"
 	"github.com/football-coach-ai/api/internal/config"
 	"github.com/football-coach-ai/api/internal/httpx"
+	"github.com/football-coach-ai/api/internal/messages"
 	"github.com/football-coach-ai/api/internal/store"
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
@@ -28,6 +29,23 @@ type Service struct {
 	discoveryMu sync.Mutex
 	provider    *oidc.Provider
 }
+
+// Stable codes the web app can act on, for example by sending the coach back to sign in.
+const (
+	CodeSignInRequired     = "sign_in_required"
+	CodeSessionExpired     = "session_expired"
+	CodeRequestNotVerified = "request_not_verified"
+	CodeMembershipRequired = "membership_required"
+	CodePermissionDenied   = "permission_denied"
+	CodeTeamForbidden      = "team_forbidden"
+)
+
+var (
+	errSignInRequired     = apperr.Coded(apperr.KindUnauthorized, CodeSignInRequired, messages.SignInRequired)
+	errSessionExpired     = apperr.Coded(apperr.KindUnauthorized, CodeSessionExpired, messages.SessionExpired)
+	errRequestNotVerified = apperr.Coded(apperr.KindForbidden, CodeRequestNotVerified, messages.RequestNotVerified)
+	errMembershipRequired = apperr.Coded(apperr.KindForbidden, CodeMembershipRequired, messages.MembershipRequired)
+)
 
 func New(_ context.Context, cfg config.Config, db *store.Store) (*Service, error) {
 	return &Service{cfg: cfg, store: db}, nil
@@ -66,23 +84,23 @@ func (s *Service) Session(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cookie, err := r.Cookie("coach_session")
 		if err != nil || len(cookie.Value) != 43 {
-			httpx.Error(w, 401, "sign in to continue")
+			httpx.Fail(w, r, errSignInRequired)
 			return
 		}
 		var userID, csrf string
 		err = s.store.Pool.QueryRow(r.Context(), `SELECT user_id::text,csrf_token FROM sessions WHERE token_hash=$1 AND expires_at>now()`, hashToken(cookie.Value)).Scan(&userID, &csrf)
 		if errors.Is(err, pgx.ErrNoRows) {
 			s.clearCookies(w)
-			httpx.Error(w, 401, "session expired; sign in again")
+			httpx.Fail(w, r, errSessionExpired)
 			return
 		}
 		if err != nil {
-			s.serverError(w, r, "could not verify session", err)
+			httpx.Fail(w, r, err)
 			return
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
 			if !sameOrigin(r, s.cfg.PublicURL) || !validCSRF(r, csrf) {
-				httpx.Error(w, 403, "request origin or CSRF token is invalid")
+				httpx.Fail(w, r, errRequestNotVerified)
 				return
 			}
 		}
@@ -95,23 +113,23 @@ func (s *Service) Organization(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := Current(r.Context())
 		if p.UserID == "" {
-			httpx.Error(w, 401, "sign in to continue")
+			httpx.Fail(w, r, errSignInRequired)
 			return
 		}
 		p.OrganizationID = chi.URLParam(r, "org")
 		if !ValidID(p.OrganizationID) {
-			httpx.Error(w, 400, "invalid organization ID")
+			httpx.Fail(w, r, apperr.New(apperr.KindValidation, messages.OrganizationInvalid))
 			return
 		}
 		err := s.store.WithIdentity(r.Context(), p.OrganizationID, p.UserID, func(tx pgx.Tx) error {
 			return tx.QueryRow(r.Context(), `SELECT role,permissions FROM memberships WHERE organization_id=$1 AND user_id=$2`, p.OrganizationID, p.UserID).Scan(&p.Role, &p.Permissions)
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
-			httpx.Error(w, 403, "organization membership required")
+			httpx.Fail(w, r, errMembershipRequired)
 			return
 		}
 		if err != nil {
-			s.serverError(w, r, "could not verify organization membership", err)
+			httpx.Fail(w, r, err)
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(WithPrincipal(r.Context(), p)))
@@ -150,11 +168,11 @@ func (s *Service) createSession(ctx context.Context, w http.ResponseWriter, r *h
 }
 func (s *Service) devLogin(w http.ResponseWriter, r *http.Request) {
 	if !s.devEnabled() {
-		httpx.Error(w, 404, "not found")
+		httpx.Fail(w, r, apperr.New(apperr.KindNotFound, messages.RouteNotFound))
 		return
 	}
 	if !sameOrigin(r, s.cfg.PublicURL) {
-		httpx.Error(w, 403, "same-origin request required")
+		httpx.Fail(w, r, apperr.Coded(apperr.KindForbidden, CodeRequestNotVerified, messages.SameOriginRequired))
 		return
 	}
 	var in struct {
@@ -168,7 +186,7 @@ func (s *Service) devLogin(w http.ResponseWriter, r *http.Request) {
 	in.Name = strings.TrimSpace(in.Name)
 	address, err := mail.ParseAddress(in.Email)
 	if err != nil || address.Address != in.Email || len(in.Email) > 254 || len(in.Name) < 1 || len(in.Name) > 100 {
-		httpx.Error(w, 400, "provide a valid email and a name of 1–100 characters")
+		httpx.Fail(w, r, apperr.New(apperr.KindValidation, messages.DevLoginInvalid))
 		return
 	}
 	var userID string
@@ -177,14 +195,14 @@ func (s *Service) devLogin(w http.ResponseWriter, r *http.Request) {
 		err = s.store.Pool.QueryRow(r.Context(), `INSERT INTO users(id,email,name) VALUES($1,$2,$3) RETURNING id::text`, store.NewID(), in.Email, "[Development] "+in.Name).Scan(&userID)
 	}
 	if err != nil {
-		s.serverError(w, r, "could not create development identity", err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	if err = s.createSession(r.Context(), w, r, userID); err != nil {
-		s.serverError(w, r, "could not create session", err)
+		httpx.Fail(w, r, err)
 		return
 	}
-	httpx.JSON(w, 200, map[string]any{"development": true, "message": "Development-only local identity; not a verified Google account"})
+	httpx.JSON(w, 200, map[string]any{"development": true, "message": messages.DevLoginNotice})
 }
 func (s *Service) clearCookies(w http.ResponseWriter) {
 	for _, name := range []string{"coach_session", "coach_csrf"} {
@@ -194,7 +212,7 @@ func (s *Service) clearCookies(w http.ResponseWriter) {
 func (s *Service) logout(w http.ResponseWriter, r *http.Request) {
 	cookie, _ := r.Cookie("coach_session")
 	if _, err := s.store.Pool.Exec(r.Context(), `DELETE FROM sessions WHERE token_hash=$1`, hashToken(cookie.Value)); err != nil {
-		s.serverError(w, r, "could not revoke session", err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	s.clearCookies(w)
@@ -235,12 +253,12 @@ func (s *Service) me(w http.ResponseWriter, r *http.Request) {
 		Email string `json:"email"`
 	}
 	if err := s.store.Pool.QueryRow(r.Context(), `SELECT id::text,name,email FROM users WHERE id=$1`, p.UserID).Scan(&user.ID, &user.Name, &user.Email); err != nil {
-		s.serverError(w, r, "could not load profile", err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	orgs, err := s.listOrganizations(r.Context(), p.UserID)
 	if err != nil {
-		s.serverError(w, r, "could not load organizations", err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	csrf, _ := r.Context().Value(csrfKey{}).(string)
@@ -249,7 +267,7 @@ func (s *Service) me(w http.ResponseWriter, r *http.Request) {
 func (s *Service) organizations(w http.ResponseWriter, r *http.Request) {
 	items, err := s.listOrganizations(r.Context(), Current(r.Context()).UserID)
 	if err != nil {
-		s.serverError(w, r, "could not load organizations", err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	httpx.JSON(w, 200, map[string]any{"items": items})
@@ -264,11 +282,11 @@ func (s *Service) createOrganization(w http.ResponseWriter, r *http.Request) {
 	}
 	in.Name = strings.TrimSpace(in.Name)
 	if len(in.Name) < 1 || len(in.Name) > 120 {
-		httpx.Error(w, 400, "organization name must be 1–120 characters")
+		httpx.Fail(w, r, apperr.Invalid("name", messages.OrganizationName))
 		return
 	}
 	if _, err := time.LoadLocation(in.Timezone); err != nil || in.Timezone == "" {
-		httpx.Error(w, 400, "use a valid IANA timezone")
+		httpx.Fail(w, r, apperr.Invalid("timezone", messages.OrganizationTimezone))
 		return
 	}
 	p := Current(r.Context())
@@ -281,14 +299,8 @@ func (s *Service) createOrganization(w http.ResponseWriter, r *http.Request) {
 		return err
 	})
 	if err != nil {
-		s.serverError(w, r, "could not create organization", err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	httpx.JSON(w, 201, org)
-}
-
-// serverError keeps the user-facing message generic while recording the cause for operators.
-func (s *Service) serverError(w http.ResponseWriter, r *http.Request, message string, err error) {
-	slog.ErrorContext(r.Context(), "auth request failed", "path", r.URL.Path, "message", message, "error", err.Error())
-	httpx.Error(w, http.StatusServiceUnavailable, message)
 }

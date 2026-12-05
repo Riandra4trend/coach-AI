@@ -8,7 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/football-coach-ai/api/internal/apperr"
 	"github.com/football-coach-ai/api/internal/auth"
+	"github.com/football-coach-ai/api/internal/messages"
 )
 
 func intp(v int) *int           { return &v }
@@ -23,12 +25,12 @@ func played() matchFields {
 
 func expectStatus(t *testing.T, err error, status int, fragment string) {
 	t.Helper()
-	var api *apiError
-	if !errors.As(err, &api) {
+	api, ok := apperr.As(err)
+	if !ok {
 		t.Fatalf("expected an API error with status %d, got %v", status, err)
 	}
-	if api.status != status || !strings.Contains(api.message, fragment) {
-		t.Fatalf("expected %d containing %q, got %d %q", status, fragment, api.status, api.message)
+	if api.Status() != status || !strings.Contains(api.Message, fragment) {
+		t.Fatalf("expected %d containing %q, got %d %q", status, fragment, api.Status(), api.Message)
 	}
 }
 
@@ -353,12 +355,13 @@ func TestMergeGapsAndFriendly(t *testing.T) {
 	if strings.Join(merged, "|") != "No events.|No sheet.|Video missing." {
 		t.Fatalf("merge keeps computed gaps first and drops duplicates: %v", merged)
 	}
-	wrapped := errors.New("The assistant took too long to answer. Try again, or ask a narrower question.: context deadline exceeded")
-	if friendly(wrapped) != "The assistant took too long to answer. Try again, or ask a narrower question." {
-		t.Fatalf("friendly: %q", friendly(wrapped))
+	timedOut := apperr.Wrap(apperr.KindUpstream, messages.ModelTimeout, errors.New("context deadline exceeded"))
+	if got := apperr.From(reviewFailure(fmt.Errorf("round 1: %w", timedOut))); got.Message != messages.ModelTimeout || got.Status() != 502 {
+		t.Fatalf("the assistant's own sentence is kept: %q %d", got.Message, got.Status())
 	}
-	if friendly(errors.New("pq: connection reset")) != "The assistant could not complete this review. Try again." {
-		t.Fatal("raw causes are not shown to coaches")
+	if got := apperr.From(reviewFailure(errors.New("pq: connection reset"))); got.Message != messages.ReviewFailed ||
+		strings.Contains(got.Message, "reset") {
+		t.Fatalf("raw causes are not shown to coaches: %q", got.Message)
 	}
 }
 

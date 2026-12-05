@@ -2,6 +2,7 @@ package curriculum
 
 import (
 	"fmt"
+	"github.com/football-coach-ai/api/internal/messages"
 	"sort"
 	"strings"
 	"time"
@@ -14,7 +15,7 @@ func parseClock(value string) (clock, error) {
 	value = strings.TrimSpace(value)
 	parsed, err := time.Parse("15:04", value)
 	if err != nil || len(value) != 5 {
-		return clock{}, fail(400, "start_time must be a 24-hour time such as 17:30.")
+		return clock{}, fail(400, messages.CurriculumStartTimeMustBe24Hour)
 	}
 	return clock{parsed.Hour(), parsed.Minute()}, nil
 }

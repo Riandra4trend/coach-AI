@@ -2,6 +2,7 @@ package matches
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"sort"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/football-coach-ai/api/internal/auth"
 	"github.com/football-coach-ai/api/internal/httpx"
+	"github.com/football-coach-ai/api/internal/messages"
 	"github.com/football-coach-ai/api/internal/store"
 )
 
@@ -94,26 +96,26 @@ type eventInput struct {
 
 func (in *eventInput) clean() error {
 	if in.Minute == nil || *in.Minute < 0 || *in.Minute > 150 {
-		return fail(400, "Minute must be between 0 and 150.")
+		return fail(400, messages.MatchesMinuteMustBeBetween0And)
 	}
 	in.Period = strings.ToUpper(strings.TrimSpace(in.Period))
 	if in.Period != "" && !member(Periods, in.Period) {
-		return fail(400, "Period must be FIRST_HALF, SECOND_HALF, EXTRA_TIME_FIRST or EXTRA_TIME_SECOND, or empty.")
+		return fail(400, messages.MatchesPeriodMustBeFirstHalfSecond)
 	}
 	in.EventType = strings.ToUpper(strings.TrimSpace(in.EventType))
 	if !member(EventTypes, in.EventType) {
-		return fail(400, "Event type must be one of: "+strings.Join(EventTypes, ", ")+".")
+		return fail(400, fmt.Sprintf(messages.MatchesEventTypeMustBeOneOf, strings.Join(EventTypes, ", ")))
 	}
 	in.Zone = strings.ToUpper(strings.TrimSpace(in.Zone))
 	if in.Zone != "" && !member(Zones, in.Zone) {
-		return fail(400, "Zone must be one of: "+strings.Join(Zones, ", ")+", or empty.")
+		return fail(400, fmt.Sprintf(messages.MatchesZoneMustBeOneOfOr, strings.Join(Zones, ", ")))
 	}
 	if in.PlayerID != "" && !auth.ValidID(in.PlayerID) {
-		return fail(400, "player_id must be a valid player identifier.")
+		return fail(400, messages.MatchesPlayerIDMustBeValidPlayer)
 	}
 	in.Note = strings.TrimSpace(in.Note)
 	if tooLong(in.Note, 280) {
-		return fail(400, "An event note must be at most 280 characters.")
+		return fail(400, messages.MatchesEventNoteMustBeAtMost)
 	}
 	return nil
 }
@@ -126,7 +128,7 @@ func (s *Service) createEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := in.clean(); err != nil {
-		respond(w, r, err)
+		httpx.Fail(w, r, err)
 		return
 	}
 	matchID := chi.URLParam(r, "match")
@@ -139,14 +141,14 @@ func (s *Service) createEvent(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if match.Status == "POSTPONED" || match.Status == "CANCELLED" {
-			return fail(409, "This match is "+match.Status+"; events are recorded for matches that are scheduled or completed.")
+			return fail(409, fmt.Sprintf(messages.MatchesThisMatchIsEventsAreRecorded, match.Status))
 		}
 		// Live tagging starts at kick-off; an event on a fixture weeks away would later feed its review.
 		if match.Status == "SCHEDULED" && match.StartsAt.After(s.now().Add(kickOffAllowance)) {
-			return fail(409, "This match has not kicked off yet. Tag events from kick-off onwards, or check the kick-off time.")
+			return fail(409, messages.MatchesThisMatchHasNotKickedOff)
 		}
 		if match.EventCount >= maxEventsPerMatch {
-			return fail(409, "This match already holds the maximum of 600 events.")
+			return fail(409, messages.MatchesThisMatchAlreadyHoldsMaximumOf)
 		}
 		if in.PlayerID != "" {
 			var inTeam bool
@@ -155,7 +157,7 @@ func (s *Service) createEvent(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			if !inTeam {
-				return fail(400, "The player must belong to this match's team.")
+				return fail(400, messages.MatchesPlayerMustBelongToThisMatch)
 			}
 		}
 		id := store.NewID()
@@ -180,7 +182,7 @@ func (s *Service) deleteEvent(w http.ResponseWriter, r *http.Request) {
 	matchID := chi.URLParam(r, "match")
 	eventID := chi.URLParam(r, "event")
 	if !auth.ValidID(eventID) {
-		respond(w, r, fail(400, "Invalid event identifier."))
+		httpx.Fail(w, r, fail(400, messages.MatchesInvalidEventIdentifier))
 		return
 	}
 	p := auth.Current(r.Context())

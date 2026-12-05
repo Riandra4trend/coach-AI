@@ -862,7 +862,7 @@ func TestIntegrationGenerateCurriculum(t *testing.T) {
 func TestIntegrationGenerateUnavailable(t *testing.T) {
 	f := newFixture(t, openStore(t))
 	request := map[string]any{"team_id": f.team, "start_date": "2026-10-05", "length": "4_WEEKS", "focus": "passing and build-up"}
-	expectError(t, f.as(t, newService(t, f, nil, 100), "HEAD_COACH").do("POST", "/curricula/generate", request, 503, nil), "GEMINI_API_KEY")
+	expectError(t, f.as(t, newService(t, f, nil, 100), "HEAD_COACH").do("POST", "/curricula/generate", request, 503, nil), "not configured")
 
 	fake := newFakeGemini(t, curriculumReply(4, 2))
 	f.exec(t, func(ctx context.Context, tx pgx.Tx) error {

@@ -3,7 +3,9 @@
 import { useSearchParams } from "next/navigation";
 import { useState } from "react";
 import { api, dateTime, orgPath, useAction, useResource } from "../../lib/api";
+import { calendarRedirectError, REDIRECT_PARAM } from "../../lib/redirect-error";
 import type { CalendarConnection, Items } from "../../lib/types";
+import { CALENDAR_MESSAGE } from "../../messages";
 import { useWorkspace } from "../../components/session";
 import { Confirm, ErrorNotice, Loading, PageHeading } from "../../components/ui";
 import styles from "./page.module.css";
@@ -50,6 +52,7 @@ export default function IntegrationsPage() {
   const targetId = connection.data?.calendar_id ?? "primary";
   const target = items.find((calendar) => targetId === "primary" ? calendar.primary : calendar.id === targetId);
   const redirectURIs = connection.data?.redirect_uris?.length ? connection.data.redirect_uris : fallbackRedirectURIs;
+  const calendarError = calendarRedirectError(params);
 
   return (
     <>
@@ -57,8 +60,8 @@ export default function IntegrationsPage() {
         title="Integrations"
         description="Each coach connects their own accounts. A connection you make here is yours alone and is not shared with other coaches."
       />
-      {params.get("calendar_connected") && <p className="notice info">Google Calendar connected. Choose the calendar that should receive your events.</p>}
-      {params.get("calendar_error") && <p className="notice error">{params.get("calendar_error")}</p>}
+      {params.get(REDIRECT_PARAM.CALENDAR_CONNECTED) && <p className="notice info">{CALENDAR_MESSAGE.CONNECTED}</p>}
+      <ErrorNotice error={calendarError} />
       {notice && <p className="notice info">{notice}</p>}
       <ErrorNotice error={actionError} />
 

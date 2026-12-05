@@ -1,0 +1,12 @@
+node_modules
+.next
+.open-next
+.wrangler
+out
+test-results
+playwright-report
+tsconfig.tsbuildinfo
+.env
+.env.*
+.dev.vars
+.dev.vars.*
